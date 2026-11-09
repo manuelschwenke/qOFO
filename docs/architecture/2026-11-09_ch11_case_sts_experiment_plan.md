@@ -72,8 +72,9 @@ availability sampler, figures). Three tiers:
 | **2 recommended** | Tier 1 + SWP all 8 factors OFAT + 2 interactions, TIME (reference, 288 OPs), LINK + 2 variants and fixed-PF repeats, TERT with M | ≈ 8 d | ≈ 330 | ≈ 7 h |
 | **3 as drafted** | every `\todo` of Chapter11.tex | ≈ 10–11 d | ≈ 460 | ≈ 10 h |
 
-No production run can start before **B1** (v5 weights) and **B2** (decision on H fix B) are settled
-(§ 5). The harness and its smoke tests can start now.
+No production run can start before **B1** (v5 weights) is settled and the H fix branch is merged
+(**B2**, now a code-consistency item only; § 5, corrected 2026-11-09 13:40). The harness and its smoke
+tests can start now.
 
 ---
 
@@ -235,12 +236,17 @@ process pool with `*_NUM_THREADS=1`, `pythonw` without console for long runs, re
 
 - **B1 Weights.** v5 (`ch9_selected_nr_2026_11_v5`) is not selected yet. Ch 11 says its weights are
   those of `ch:timescales`; every production run waits for GO.
-- **B2 H sn_mva slip, fix B (decisive for K3-CAP).** `compute_dQtrafo3w_hv_ds` (DSO interface Q × coupler
-  tap) is ≈ 100 × too small on sn_mva = 100 networks (memory `h-sn-mva-slip`, 2026-11-08). These entries
-  feed the STS interface tracking **and the CAIR projection** — the "reliable" criterion of Ch 11
-  measures exactly that. Results before the fix would characterise the slip, not CAIR. If fix B is
-  applied, STS λ rises (max 16.4 vs ceiling 1.546), so the STS weights, and with them v5, need re-tuning.
-  **Author decision needed before any Ch 11 production run.**
+- **B2 H sn_mva slip, fix B (corrected 2026-11-09 13:40: not decisive for K3).** `compute_dQtrafo3w_hv_ds`
+  (DSO interface Q × coupler tap) is ≈ 100 × too small on sn_mva = 100 networks (memory `h-sn-mva-slip`);
+  fixed on `res/h-sn-mva-fix-2026-11-09`, not merged. The earlier text here said these entries feed the
+  CAIR projection and the STS tracking; that was wrong. `DSOController.generate_capability_message`
+  (dso_controller.py l. 468–562) maps only the IBG Q capability through the open-loop ∂Q_iface/∂Q_IBG
+  block (no tap columns), and the Q-tracking gradient on the tap columns is scaled by
+  `gamma_oltc_q = 0` (checked in the captured W1 controller). The entries reach the STS step only through
+  the curvature term, where the fix branch weights them by γ (= 0); effect on the v5 λ screen +7e-5. The
+  claim "fix B forces a re-tune" is retracted (memory). Remaining item: merge the fix branch before the
+  production runs, so the record runs on one code state. Fix A acts on the TS controller only and enters
+  K3 through the captured OPs.
 - **B3 Branch.** The harness must be built on the north_res/v5 code line, not on `minimal/thesis-core`.
 - **B4 Hosts** are occupied by v5 and its follow-ups.
 - **R1** The fixed-boundary snapshot of a G3-off hour may not have a PF solution once the request moves
@@ -259,8 +265,9 @@ process pool with `*_NUM_THREADS=1`, `pythonw` without console for long runs, re
 
 1. **H0 (now, dev only, not of record):** `sts_boundary.py` + snapshot reproduction test + one request on
    DSO_2 with the as-built H and the v4/Stage-I weights; measure the per-run cost → replace A5.
-2. Author: tier, selected STS, B2.
-3. After v5 GO (+ B2): K3-CAP + K3-COST (≤ 1 h) → choose LINK/TIME variants from them.
+2. Author: tier, selected STS.
+3. After v5 GO and the H fix merge: recapture W1–W6, K3-CAP + K3-COST (≤ 1 h) → choose LINK/TIME variants
+   from them.
 4. K3-SWP (≈ 2 h) in parallel with the mixed-mode implementation.
 5. K3-LINK and K3-TERT on the full network (≈ 3–6 h), K3-TIME on the remaining workers.
 6. Figures + Appendix C.

@@ -421,3 +421,65 @@ eigenvector class shares in the scaled coordinates.
   - (c) TS OLTC moves in the same TSO step: TS taps rise from 2.3 to 4.9 per episode in O3.
   - Possible check: replay 20261100 O3 with v5 and with v5 at v4's g_w_pcc, and decompose the
     first post-event step by actuator class.
+
+### 2026-11-09 21:40 Replay of 20261100 O3: the first post-event step is three bank releases plus PCC (author: "Yes")
+Analysis only; the code is unchanged. Scripts are in the session scratchpad: `replay_20261100.py`
+and `replay_analyse.py`.
+- **Method.** `run_mc.variant_task` was run on this checkout for seed 20261100, variant O3. The
+  episode, unit commitment, events and noise are the MC's own.
+  - The weights come in through a patched `run_case1.apply_paramset`.
+  - `TSOController.step` is wrapped to record H, σ, y_pred and the class indices of every TSO step
+    between 145 and 170 min.
+  - The three runs took 14–16 min each, in parallel at below-normal priority.
+- **Outcomes:**
+
+  | case | outcome | rev_sts | zone-2 e_v | worst | t_out |
+  |---|---|---|---|---|---|
+  | G3-off report run (v5) | fail_osc | 2 | 0.01032 | 0.0631 | 0.339 |
+  | replay v5 | fail_osc | 2 | 0.01032 | 0.0631 | 0.339 (**reproduced exactly**) |
+  | replay v5 with g_w_pcc = 0.873 (v4) | fail_osc | 2 | 0.01265 | 0.0573 | 0.435 |
+  | replay v4 | ok | 1 | 0.01403 | 0.0575 | 0.846 |
+
+- **Zone-2 TSO steps, mean ΔV over the zone's monitored buses** (setpoint 1.03 pu):
+
+  | case | V_mean at 153 | predicted ΔV at 153 (banks / PCC / TS OLTC) | actual ΔV to 156 | V_mean at 156 | predicted / actual ΔV at 156 (PCC only) | rms error 153 / 156 / 159 |
+  |---|---|---|---|---|---|---|
+  | v5 | 1.0405 | −0.0331 (−0.0212 / −0.0109 / −0.0010) | −0.0270 | 1.0136 | +0.0150 / +0.0145 | 0.0113 / 0.0171 / 0.0032 |
+  | v5, g_w_pcc v4 | 1.0399 | −0.0258 (−0.0215 / −0.0037 / −0.0006) | −0.0241 | 1.0159 | +0.0032 / +0.0093 | 0.0108 / 0.0148 / 0.0059 |
+  | v4 | 1.0390 | −0.0257 (−0.0218 / −0.0030 / −0.0010) | −0.0209 | 1.0181 | +0.0026 / +0.0067 | 0.0123 / 0.0130 / 0.0071 |
+
+- **Established, from the model and the plant data:**
+  1. The generator trip at 151.3 min **raises** zone-2 V_mean by ≈ 0.010 pu, to ≈ +0.010 above the
+     setpoint.
+  2. At 153 min the zone-2 TSO releases one MSC stage in **each of three STSs at once** (bank
+     columns σ = −1, −1, −1). Together that is −0.021 pu predicted, i.e. **twice the error**.
+     - The same three banks switch in all three cases (g_w_tso_shunt 20.09 against 19.02).
+  3. **The overshoot is in the controller's own prediction**: −0.033 pu (v5) / −0.026 (v4) against
+     an error of +0.010. The plant realises 81–82 % of the predicted step. This is not a
+     sensitivity mismatch; candidate (b) is ruled out for zone 2.
+  4. The voltage crosses the setpoint: from +0.010 to −0.016 (v5) / −0.012 (v4). The banks are
+     then locked, so the correction at 156 min comes from the PCC alone.
+     - v5 corrects within one step: +0.015 predicted, +0.0145 actual, rms error 0.0032 at 159.
+     - v4 corrects slowly: 0.0071 at 159.
+     - The setpoint take-back (−55 → −79 Mvar for DSO_1) is this PCC correction. The STS couplers
+       follow it, which gives the second reversal.
+  5. **The PCC price only scales the effect.** With v5 the PCC adds −0.011 pu to the bank step at
+     153 min (v4: −0.003), and makes the correction at 156 min larger.
+     - With v4's g_w_pcc alone (other v5 weights unchanged), the run still ends fail_osc with
+       rev_sts 2, i.e. at the threshold. Other weight differences (DSO, TS OLTC, gen, IBG) also
+       contribute; the replay does not separate them.
+  6. **Inter-zone effect.** The zone-2 bank release lowers zones 1 and 3 by 0.011 / 0.015 pu. Their
+     models do not contain it: their predictions were −0.0075 / −0.0008. Both correct at 156 min.
+- **Reading.**
+  - The root of the post-event overshoot in this episode is the joint commit of three bank stages
+    in one TSO step. Their combined effect is twice the triggering error, so the switch overshoots
+    by construction.
+  - The λ screen excludes the banks (procedure v4: "judged by the hunting filter"). The engage rule
+    commits each bank column on its own gradient, and the exclusive groups reduce only within one
+    STS. Joint commits across STSs therefore go into no check.
+  - v5's cheaper PCC amplifies the overshoot and makes the correction faster, which also moves the
+    couplers more.
+- **Open, author decision (architecture):** whether to limit bank commits per zone and TSO step
+  (e.g. to one), or to accept a commit only if its predicted error does not change sign
+  (|e + H_bank σ_bank| < |e|), or to accept the behaviour and adjust the fail_osc reading for
+  events in the tail. **Nothing has been changed.**

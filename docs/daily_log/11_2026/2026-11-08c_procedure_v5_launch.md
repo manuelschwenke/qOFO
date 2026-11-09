@@ -265,3 +265,59 @@ DSO weights are equal in all rows (g_w_dso_der 1.528, g_w_dso_oltc 11.34).
   `trial_ae17_v5_run0002` on `res/trial-v5-2026-11-09`.
 - The driver finished rc 0 after 21.68 h. The follow-up queue (record, switch, C, D1+D2,
   G3-off report) polls every 5 min.
+
+### 2026-11-09 18:18 Follow-ups done: C, D1+D2, G3-off report
+All follow-ups ran from the queue `ch_9_18_followups_v5`, from 16:38 to 18:18; `followups_v5/FOLLOWUPS_DONE.json`.
+- **Switch:** `SELECTED_PARAMSET = ch9_selected_nr_2026_11_v5` (commit fdacdda).
+- **C:** the settling figure was regenerated, Stage-I verification against the confirmation of
+  ae17a8cfdcce. The generator copy is in
+  `Z:\latex_diss_clone\graphics\Ch8\data\2026-11-09_settling\`.
+- **D1+D2** (e5power run `0003_2026-11-09_163808_ch_9_4_deadband`, 16:38–17:11):
+  - **D1:**
+    - Δ* = **0.0075 pu**, and the next narrower candidate is 0.005. Routine drift reaches
+      d_max 0.00268 pu (W6, STS level).
+    - **Width gate: not OK.** REF runs with `tso_qv_deadband_pu = dso_qv_deadband_pu = 0.01`. For
+      comparison, the v4 D1 gave 0.01 (run 0012 / 0014 on qOFO_res).
+    - **Author decision open:** adopt 0.0075 for REF / Case 2, or keep 0.01.
+  - **D2** (6 windows × 4 events × 3 legs, ±200 Mvar at buses 7 and 11):
+
+    | leg | width | mean abs ΔV at the event bus | mean STS Q(V) support | TS support |
+    |---|---|---|---|---|
+    | off | – | 0.0513 pu | 0 | 0 |
+    | star | 0.0075 | 0.0391 pu (−24 %) | 80 Mvar | 0 |
+    | wide | 0.015 | 0.0432 pu (−16 %) | 44 Mvar | 0 |
+
+    The TS deadband is not reached in any event: the largest TS-level v_eff is ≈ 0.008 pu with
+    the deadband off, and below 0.005 pu with it on.
+- **G3-off report** (e5wimi run `0001_2026-11-09_163850_mini_mc_v5_g3off`, 21 G3-off seeds of
+  mini-MC 0007, O2 = OFO and O3 = OFO+, 180 min). It is compared against the v4 weights
+  (`ch9_selected_uc_2026_11_v4`) of mini-MC 0007 on the same seeds; the comparison script is in the
+  session scratchpad, `g3off_compare.py`.
+
+  | | O2 v4 | O2 v5 | O3 v4 | O3 v5 |
+  |---|---|---|---|---|
+  | ok / fail_osc / fail_abort | 15 / 6 / 0 | 13 / 8 / 0 | 20 / 0 / 1 | **17 / 3 / 1** |
+  | e_v zone 2 (paired ok seeds) | 0.01470 | 0.01339 (−8.9 %) | 0.00665 | 0.00530 (−20.2 %) |
+  | t_out zone 2 | 0.133 | 0.109 (−18 %) | 0.081 | 0.015 (−81 %) |
+  | e_v zone 1 / zone 3 | 0.00780 / 0.00716 | −3.0 % / −4.0 % | 0.00710 / 0.00514 | −2.9 % / −12.0 % |
+  | TS taps, sum per episode | 4.0 | 9.3 | 2.3 | 4.9 |
+  | bank ops | 12.5 | 10.8 | 3.2 | 2.5 |
+  | STS coupler taps | 104 | 97 | 20.8 | 26.8 |
+  | e_sts_rms interface (Mvar) | 30.7 | 88.9 | 0.82 | 1.16 |
+
+  - **Every v5 fail_osc is an STS coupler** that reverses tap direction exactly twice in the last
+    30 min, i.e. at the criterion's threshold; 20261014 also has one TS reversal.
+  - **New O3 failures:** 20261014, 20261038 and 20261100. All three are `ok` with the v4 weights.
+  - 20261074 O3 aborts with the v4 and the v5 weights (power flow not converged).
+  - O2 changes, v5 against v4:
+    - newly failing: 20261014, 20261063, 20261069, 20261132;
+    - no longer failing: 20261137, 20261138.
+  - **Reading:**
+    - In zone 2 the v5 weights improve the voltage error and the time outside the band, most of
+      all with OFO+.
+    - TS taps roughly double, and the PCC tracking error in O2 nearly triples. Both are consistent
+      with a cheaper PCC setpoint.
+    - STS coupler cycling at the horizon end becomes more frequent: in O3, 0 → 3 of 21.
+  - This is not a ranking criterion of v5 ("reported, not ranked").
+- The 18:00 affinity widening failed: `-Roots 159568,49828` reached the script as a single string.
+  It had no effect, because the G3-off report stayed on the queue's 10-CPU mask and finished at 18:18.

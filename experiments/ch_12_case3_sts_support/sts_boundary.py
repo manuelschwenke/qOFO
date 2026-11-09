@@ -20,11 +20,11 @@ path is re-implemented here:
    local model (``local_sensitivities_dso``), weights, integer cooldowns,
    adapted g_w classes and last set-point.
 
-2. **Isolation** (:func:`isolate`).  On a copy of the captured ``net`` every
-   bus outside the selected STS is taken out of service, except the 345 kV
-   primary terminal of each coupling transformer, which becomes an ideal
-   source (ext_grid) at the captured |V| and angle -- relative angles between
-   the coupling buses are kept.  Element indices are unchanged, so
+2. **Isolation** (:func:`isolate`).  The selected STS is cut out of the
+   captured ``net`` (``pp.select_subnet``) together with the 345 kV primary
+   terminal of each coupling transformer, which becomes an ideal source
+   (ext_grid) at the captured |V| and angle -- relative angles between the
+   coupling buses are kept.  Element indices are unchanged, so
    ``measure_zone_dso``, ``writes_from_dso`` and the controller's index lists
    work as in the runner.  The parent-owned tertiary banks stay at their
    captured step; their Q is voltage dependent and recorded.
@@ -247,6 +247,42 @@ def reproduction_check(snapshot: Dict[str, Any], net_iso: pp.pandapowerNet) -> D
     return dict(dp_mw=float(np.max(np.abs(a["p"] - b["p"]))),
                 dq_mvar=float(np.max(np.abs(a["q"] - b["q"]))),
                 dv_pu=float(dv.max()))
+
+
+def cair_ingredients(ctrl, meas, cap) -> Dict[str, List]:
+    """What the CAIR of ``cap`` is computed from, read from the controller.
+
+    Mirrors :meth:`DSOController.generate_capability_message` (call it first;
+    it builds the cache read here): the open-loop sensitivity
+    ``S = dQ_iface/dQ_IBG`` per IBG, the measured IBG Q and the controller's
+    Q bounds at the measured P.  Controller model and measurement only -- no
+    plant quantity.  The declared intervals are recomputed from these and must
+    equal the ones in ``cap``; the joint edge of K3-CAP
+    (:func:`k3_cap.joint_edge`) is an LP over the same quantities.
+    """
+    c = ctrl.config
+    n_if = len(c.interface_trafo_indices)
+    mapping = c.der_mapping
+    n_der = mapping.n_der if mapping is not None else len(c.der_indices)
+    if (ctrl._H_iface_der_open_bus is not None
+            and ctrl._H_iface_der_unique_buses is not None
+            and ctrl._H_iface_der_to_unique is not None):
+        h = ctrl._H_iface_der_open_bus
+        S = h @ mapping.E if mapping is not None else h[:, ctrl._H_iface_der_to_unique]
+    else:
+        S = ctrl._expand_H_to_der_level(ctrl._H_cache)[:n_if, :n_der]
+    S = np.asarray(S, dtype=float)
+    q0 = np.asarray(meas.der_q_mvar, dtype=float)
+    qmin, qmax = ctrl.actuator_bounds.compute_der_q_bounds(ctrl._extract_der_active_power(meas))
+    lo, hi = np.asarray(qmin, float) - q0, np.asarray(qmax, float) - q0
+    dmin = np.where(S >= 0, S * lo, S * hi).sum(axis=1)
+    dmax = np.where(S >= 0, S * hi, S * lo).sum(axis=1)
+    for got, ref in ((dmin, cap.q_min_mvar), (dmax, cap.q_max_mvar)):
+        if not np.allclose(got, np.asarray(ref, float), atol=1e-6):
+            raise RuntimeError(f"cair_ingredients: recomputed {got} != declared {ref}")
+    return dict(S=S.tolist(), q0=q0.tolist(), qmin=np.asarray(qmin, float).tolist(),
+                qmax=np.asarray(qmax, float).tolist(),
+                der_indices=[int(d) for d in c.der_indices])
 
 
 # =============================================================================

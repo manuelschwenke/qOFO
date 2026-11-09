@@ -88,5 +88,44 @@ as-built H (fix B not applied), unit commitment over the 31-min capture run (smo
 Observation (not a finding of record): after one parent period (180 s) the request is not yet within
 the 1 Mvar tolerance; it is by ≈ 600 s. Ch 11 reports both horizons, as planned.
 
+## ~08:50 commit + W1–W6 capture (author: "Commit, capture W1–W6")
+
+- **Commit 372f872** on `res/ch11-k3-2026-11-09` (`F:\qOFO_k3`): `sts_boundary.py`, `metrics_sts.py`,
+  `k3_ops.py` (now also records the CAIR declared at the anchor, from a noisy packet on a copy of the
+  controller, plus IBG P and S_n), plan and this log.
+- **Capture launched 08:54** (pid 96740), detached, **2 workers at BelowNormal priority**: e5wimi was
+  at 100 % CPU with v5 Stage II-b round 4 (20 workers, started 08:26), which is on the critical path
+  for every Ch 11 production run. Done 09:01. Folder (not of record, README inside):
+  `F:\qOFO_k3\results\ch_12_case3_sts_support\_dev\2026-11-09_ops_v4_asbuilt\`.
+- Same caveats as the smoke: v4 weights on north_res, as-built H. Recapture after v5 GO / fix B.
+
+| W | IBG P / S_n [MW] | P_iface sum [MW] | Q_iface [Mvar] | taps | V range [pu] | CAIR Δmin / Δmax per interface [Mvar] | declared edge common + / − [Mvar] |
+|---|---|---|---|---|---|---|---|
+| W1 | 263 / 700 | −80.2 (export) | [−10.2, −8.7, −10.6] | [0,0,0] | 1.028–1.038 | [−43.6, −85.5, −85.6] / [30.1, 51.6, 44.5] | 30.1 / 43.6 |
+| W2 | 290 / 700 | −81.1 (export) | [4.2, −20.8, 20.2] | [0,−1,−2] | 1.032–1.073 | [−58.3, −147.7, −126.2] / [34.8, 100.2, 69.1] | 34.8 / 58.3 |
+| W3 | 86 / 700 | +105.3 (import) | [−12.0, −16.8, −21.4] | [0,0,0] | 1.029–1.037 | [−37.3, −64.3, −60.2] / [31.1, 52.6, 50.5] | 31.1 / 37.3 |
+| W4 | 67 / 700 | +122.4 (import) | [−5.2, −37.1, −4.7] | [0,0,−1] | 1.032–1.067 | [−40.9, −89.8, −67.1] / [28.3, 66.4, 42.6] | 28.3 / 40.9 |
+| W5 | 24 / 700 | +177.5 (import) | [−3.8, −35.6, −2.4] | [0,0,−1] | 1.032–1.065 | [−27.1, −23.9, −24.8] / [24.8, 28.5, 27.4] | 24.8 / 23.9 |
+| W6 | 398 / 700 | −220.6 (export) | [2.0, −16.1, 4.0] | [0,0,−1] | 1.033–1.062 | [−51.3, −152.9, −109.9] / [42.1, 98.2, 84.2] | 42.1 / 51.3 |
+
+Reproduction of the coupled snapshot by the isolated net, all six: ΔP ≤ 3.0e-6 MW, ΔQ ≤ 9.4e-7 Mvar,
+ΔV ≤ 4.5e-10 pu.
+
+Observations (development data, hypotheses for the production run, not findings):
+- The common-direction edge is set by interface 0 (the smallest Δmax) in every window; the sum of the
+  single-interface (+) edges is 1.1× (W5) to 2.0× (W2) three times the common edge, i.e. the marginal
+  intervals are wider for single requests than the common direction can use.
+- W5 (night, IBG P 3 % of S_n) still declares ±24–28 Mvar per interface: the reserved capability of
+  the coupling parks (`*_res`).
+- W2 has V_max 1.073 pu, 7 mpu below the STS band edge 1.08: export requests (common −) are the
+  likely place for an admissibility transition.
+- Proposed K3-COST pair (author decides): W6 (largest P export, highest IBG infeed) and W5 (largest P
+  import, lowest infeed); alternative to W5 without the night case: W4.
+
+**Drafted, not committed, not run:** `k3_cap.py` (K3-CAP battery: D14 directions; amplitudes
+¼…1½ × declared edge, absolute grid 5–50 Mvar where the edge < 1 Mvar; `--refine` adds 4 amplitudes
+inside the first transition per direction; one noise seed per OP; `start_thesis_run` or `--dev-out`).
+First pass = 6 × 85 = 510 requests (≈ 17 CPU-h at 2 min), refinement ≤ 336.
+
 **Blockers recorded:** v5 weights not selected; H sn_mva fix B (DSO interface Q × coupler tap, enters
 CAIR) undecided; hosts busy with v5.

@@ -323,3 +323,52 @@ All follow-ups ran from the queue `ch_9_18_followups_v5`, from 16:38 to 18:18; `
   - This is not a ranking criterion of v5 ("reported, not ranked").
 - The 18:00 affinity widening failed: `-Roots 159568,49828` reached the script as a single string.
   It had no effect, because the G3-off report stayed on the queue's 10-CPU mask and finished at 18:18.
+
+### 2026-11-09 19:00 Probe of the three new O3 fail_osc seeds of the G3-off report (author: "Yes")
+Analysis only; no code was changed. The scripts are in the session scratchpad: `g3off_osc_probe.py`,
+`g3off_osc_trace.py`, `g3off_pcc_steps.py`. The v4 step logs of 20261014, 20261038 and 20261100
+(O3) were copied from e5power `F:\qOFO_runs\qOFO_net\…\0007_…\runs`.
+- **Variants:**
+  - O2 = TSO-OFO with local STS control;
+  - O3 = TSO-OFO with STS-OFO, i.e. the proposed cascade.
+  - `fail_osc` means one tap position reverses at least twice in the last 30 min (150–180 min).
+- **Fact 1: in O3 every v5 failure follows an event inside the evaluated tail.** 7 of the 21 seeds
+  have an event at 150–153 min.
+  - With v5, 3 of these 7 fail (20261014 load trip at 152; 20261038 load connect at 152; 20261100
+    gen trip at 151.3) and 4 pass. With v4, 0 of 7 fail.
+  - Neither weight set has an O3 failure among the 14 seeds without a tail event.
+  - The reversals start at 151–154 min, and the last coupler move is at 162–167 min. There is no
+    activity after that, so it is a damped post-event response, not a limit cycle.
+- **Fact 2: the mechanism is overshoot of the TSO's PCC setpoint.** The DSO PCC setpoints at the
+  TSO steps after the event:
+  - **v5:** the first step is 37–50 Mvar per DSO, and the next TSO step takes back 44–53 % of it.
+    - 20261100 DSO_1: −102 → −55 → −79 → −82 Mvar.
+    - 20261038 DSO_1: −72 → −122 → −98 Mvar.
+  - **v4:** the first step is 31–36 Mvar and the take-back ≈ 10 % (20261100 DSO_1: −71 → −36 → −40).
+  - All DSOs of a zone move together, in the same direction.
+  - The STS-OFOs track the setpoint with their couplers: down with the step, back up with the
+    take-back, so each coupler moves 2–4 times, i.e. 2 reversals.
+  - In O2, failures also occur without any event (v5: 20261063, 20261132; v4: 20261086, 20261110,
+    20261138). That is local STS cycling, which is a different mechanism.
+- **Fact 3: zone-2 voltage in the three failing seeds is still clearly better with v5:**
+
+  | seed | e_v zone 2, v4 → v5 | t_out zone 2, v4 → v5 | worst zone 2, v4 → v5 |
+  |---|---|---|---|
+  | 20261014 | 0.00902 → 0.00587 | 0.361 → 0.044 | 0.0464 → 0.0326 |
+  | 20261038 | 0.00935 → 0.00596 | 0.911 → 0.144 | 0.0353 → **0.0486** |
+  | 20261100 | 0.01403 → 0.01032 | 0.846 → 0.339 | 0.0575 → **0.0631** |
+
+  The peak deviation is larger in two of the seeds, which is consistent with the overshoot.
+- **Hypothesis, not verified:** the take-back ratio of ≈ 0.5 corresponds to a step gain λ ≈ 1.5
+  on the common zone-2 PCC direction (linear model e_{k+1} = (1 − λ) e_k). λ_max(B) of
+  ae17a8cfdcce is 1.530, against a ceiling of 1.546.
+  - The scalar design estimate λ_pcc = κ / g_w_pcc gives only 0.65–0.78 at the 16 G3-off points
+    (κ 0.142–0.169). The overshoot would therefore have to come from the common mode of several
+    PCCs, or from the other actuators acting in the same step, or from a mismatch between the
+    cached sensitivities and the plant after the event.
+  - Check: the eigenvector of λ_max at the G3-off bank points.
+- **Consequence:**
+  - The v5 selection is unchanged. The fail_osc in O3 measures one overshoot after an event in the
+    tail, which makes the label sensitive to when the event falls.
+  - What the design permits: the λ ceiling 1.546 guarantees contraction (λ < 2) but allows an
+    overshoot of up to |1 − λ| ≈ 0.55 per TSO step.

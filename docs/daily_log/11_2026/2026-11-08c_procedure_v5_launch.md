@@ -372,3 +372,52 @@ Analysis only; no code was changed. The scripts are in the session scratchpad: `
     tail, which makes the label sensitive to when the event falls.
   - What the design permits: the λ ceiling 1.546 guarantees contraction (λ < 2) but allows an
     overshoot of up to |1 − λ| ≈ 0.55 per TSO step.
+
+### 2026-11-09 20:20 Check of the λ hypothesis: dominant mode of B at the G3-off points (author: "Yes")
+Analysis only. Script `lam_mode_probe.py` in the session scratchpad. It recomputes
+`tuning.stage1_screen.lambda_max_B` (banks excluded, exclusive groups reduced, asserted equal to the
+library value) on the 192 cached points of run 0002 (W1–W6 plus `operating_points_lambda`), with
+eigenvector class shares in the scaled coordinates.
+
+| | v5 (ae17a8cfdcce) | v4 (061dadc05755) |
+|---|---|---|
+| λ_max(B), where | 1.530, **TS_1** (F0808_02_12h) | 1.460, TS_1 (F0822_08_12h) |
+| eigenvector of that mode | TS OLTC 0.83, gen 0.11, IBG 0.05 | IBG 0.75, TS OLTC 0.24 |
+| λ in TS_2 at the 16 G3-off points | **0.74–0.85** | 0.26–0.27 |
+| eigenvector in TS_2, G3-off | PCC 0.81–0.87 (all PCCs with the same sign), TS OLTC 0.13–0.19 | PCC 0.34–0.49, TS OLTC 0.51–0.66 |
+| max λ TS_3 / STS | 1.09 (OLTC 0.80) / 1.41 (STS DSO_4, IBG 0.93) | 0.57 / 1.44 |
+
+- **The hypothesis of the 19:00 entry ("λ ≈ 1.5 on the common zone-2 PCC mode") is refuted** in
+  the controller's model.
+  - The common PCC mode in TS_2 at the G3-off points has λ = 0.74–0.85 < 1. In the linear model
+    the error decays monotonically, with a residual factor 1 − λ = 0.15–0.26 per TSO step.
+  - The λ_max(B) of 1.530 is an OLTC-dominated mode in zone 1.
+  - v5 raises the PCC mode's λ by a factor of about 3 against v4 (g_w_pcc 0.873 → 0.218).
+  - The "consequence" bullet of the 19:00 entry (overshoot of up to |1 − λ| permitted by the
+    ceiling) therefore does not explain zone 2.
+- **Zone-2 voltage error at the TSO steps after the event** (`zone_v_rms_err_meas_pu[2]`; script
+  `g3off_zone_v.py`):
+
+  | seed | weights | 153 min | 156 min | 159 min | 162 min |
+  |---|---|---|---|---|---|
+  | 20261100 | v5 | 0.0113 | **0.0171** | 0.0032 | 0.0042 |
+  | 20261100 | v4 | 0.0123 | 0.0130 | 0.0071 | 0.0080 |
+  | 20261038 | v5 | 0.0154 | **0.0172** | 0.0047 | 0.0040 |
+  | 20261038 | v4 | 0.0162 | 0.0125 | 0.0090 | 0.0083 |
+
+  - With v5, the first TSO step after the event makes the zone-2 error larger, and the next step
+    corrects it. This is a first step in the wrong direction or of the wrong size, not an
+    overshoot through zero.
+  - In 20261100, zone-2 v_mean falls from 1.0266 to 1.0169 pu in the 20 s after the 153-min step,
+    under both weight sets (v4: 1.0270 → 1.0200).
+- **Open: why the first post-event step worsens the zone-2 error.** The linear per-layer model
+  predicts no overshoot, so the cause is outside B. Candidates, none verified:
+  - (a) Inter-layer coupling: right after the event the STS-OFOs already act at 20 s, with
+    couplers at 151.33 min. The TSO step at 153 min is computed on a measurement that does not
+    contain their response yet, so both layers correct the same disturbance. B is evaluated per
+    layer and does not contain this coupling.
+  - (b) Mismatch between the cached sensitivities and the plant after the event (generator trip,
+    load step).
+  - (c) TS OLTC moves in the same TSO step: TS taps rise from 2.3 to 4.9 per episode in O3.
+  - Possible check: replay 20261100 O3 with v5 and with v5 at v4's g_w_pcc, and decompose the
+    first post-event step by actuator class.

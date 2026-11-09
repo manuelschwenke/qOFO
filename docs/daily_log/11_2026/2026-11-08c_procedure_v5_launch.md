@@ -278,7 +278,9 @@ All follow-ups ran from the queue `ch_9_18_followups_v5`, from 16:38 to 18:18; `
       d_max 0.00268 pu (W6, STS level).
     - **Width gate: not OK.** REF runs with `tso_qv_deadband_pu = dso_qv_deadband_pu = 0.01`. For
       comparison, the v4 D1 gave 0.01 (run 0012 / 0014 on qOFO_res).
-    - **Author decision open:** adopt 0.0075 for REF / Case 2, or keep 0.01.
+    - **Author decision (2026-11-09, REF session):** "We will use 0.01 width and argue again with
+      one value higher for margin reasons." So REF and Case 1 keep 0.010 = Δ* + one candidate step.
+      The gate result is expected and needs no code change; this run is the D1 record.
   - **D2** (6 windows × 4 events × 3 legs, ±200 Mvar at buses 7 and 11):
 
     | leg | width | mean abs ΔV at the event bus | mean STS Q(V) support | TS support |

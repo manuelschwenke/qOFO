@@ -27,7 +27,9 @@ author decision 2026-11-09): the **declared** edge (CAIR marginal intervals,
 other interfaces free), the **joint** edge (:func:`joint_edge`, the same model
 with the other interfaces held: an LP on the controller's sensitivity and IBG
 ranges, no taps, no voltage limits) and the **delivered** edge
-(:func:`request_edge`, measured in the closed loop).
+(:func:`request_edge`, measured in the closed loop), in two columns: over the
+admissible requests only (the edge) and over all requests (diagnostic; it may
+rest on a voltage-band violation; author decision 2026-11-10).
 
 Each request is an independent test from the same captured plant and
 controller state (:func:`sts_boundary.run_request`), held for ``HORIZON_S``;
@@ -69,6 +71,7 @@ ABS_GRID_MVAR = (5.0, 10.0, 20.0, 30.0, 40.0, 50.0)
 MIN_EDGE_MVAR = 1.0
 N_REFINE = 4
 HORIZON_S = 1800.0
+ADMISSIBLE = ("tracked_admissible", "shortfall_admissible")
 
 
 def directions(n: int) -> Dict[str, np.ndarray]:
@@ -176,9 +179,12 @@ def edges_table(out: Path, ops: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any
     """Per (OP, direction): declared, joint and delivered edge.
 
     The delivered edge is the largest :func:`request_edge` amplitude over the
-    requests of that direction; the row also carries what limited it (off-axis
-    change, tap operations, minimum voltage margin, outcome of that request).
-    Needs the CAIR ingredients in ``ops`` (``k3_ops --augment`` for older OPs).
+    ``ADMISSIBLE`` requests of that direction (0 if there is none); the row
+    also carries what limited it (off-axis change, tap operations, minimum
+    voltage margin, outcome of that request).  ``delivered_all`` is the same
+    maximum over all requests, with the outcome and voltage margin of its
+    request.  Needs the CAIR ingredients in ``ops`` (``k3_ops --augment`` for
+    older OPs).
     """
     by: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for d in _load_done(out):
@@ -190,15 +196,23 @@ def edges_table(out: Path, ops: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any
         r = np.asarray(recs[0]["r"], float)
         declared = declared_edge(r, op["cair_dmin"], op["cair_dmax"])
         joint = joint_edge(r, op["cair_ingredients"])
-        best = max(recs, key=lambda d: request_edge(d)["achieved"])
-        e = request_edge(best)
-        m = best["metrics"]
+        best_all = max(recs, key=lambda d: request_edge(d)["achieved"])
+        e_all = request_edge(best_all)["achieved"]
+        adm = [d for d in recs if d["metrics"]["outcome"] in ADMISSIBLE]
+        best = max(adm, key=lambda d: request_edge(d)["achieved"]) if adm else None
+        e = request_edge(best) if best else dict(achieved=0.0, off_axis=np.nan)
+        m = best["metrics"] if best else {}
         rows.append(dict(op=w, direction=name, declared=declared, joint=joint,
-                         delivered=e["achieved"], joint_over_declared=joint / declared if declared else np.nan,
-                         delivered_over_joint=e["achieved"] / joint if joint else np.nan,
-                         eta_at_delivered=best["eta"], off_axis=e["off_axis"],
-                         tap_ops=m.get("tap_ops"), v_margin_min=m.get("v_margin_min"),
-                         outcome=m["outcome"], n_requests=len(recs)))
+                         delivered_adm=e["achieved"], delivered_all=e_all,
+                         joint_over_declared=joint / declared if declared else np.nan,
+                         adm_over_joint=e["achieved"] / joint if joint else np.nan,
+                         all_over_joint=e_all / joint if joint else np.nan,
+                         eta_at_delivered=best["eta"] if best else np.nan, off_axis=e["off_axis"],
+                         tap_ops=m.get("tap_ops", -1), v_margin_min=m.get("v_margin_min", np.nan),
+                         outcome=m.get("outcome", "none_admissible"),
+                         outcome_all=best_all["metrics"]["outcome"],
+                         v_margin_min_all=best_all["metrics"].get("v_margin_min"),
+                         n_requests=len(recs), n_admissible=len(adm)))
     return rows
 
 
@@ -300,12 +314,14 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             wr = csv.DictWriter(fh, fieldnames=list(rows[0]))
             wr.writeheader()
             wr.writerows(rows)
-        print(f"{'op':3s} {'direction':9s} {'decl':>6s} {'joint':>6s} {'deliv':>6s} {'j/d':>5s} "
-              f"{'del/j':>5s} {'off':>5s} {'taps':>4s} {'vmarg':>6s} outcome")
+        print(f"{'op':3s} {'direction':9s} {'decl':>6s} {'joint':>6s} {'d_adm':>6s} {'d_all':>6s} "
+              f"{'j/d':>5s} {'adm/j':>5s} {'all/j':>5s} {'off':>5s} {'taps':>4s} {'vmarg':>6s} "
+              f"outcome (adm edge) | outcome (all edge)")
         for r in rows:
             print(f"{r['op']:3s} {r['direction']:9s} {r['declared']:6.1f} {r['joint']:6.1f} "
-                  f"{r['delivered']:6.1f} {r['joint_over_declared']:5.2f} {r['delivered_over_joint']:5.2f} "
-                  f"{r['off_axis']:5.1f} {r['tap_ops']:4d} {1e3 * r['v_margin_min']:6.1f} {r['outcome']}")
+                  f"{r['delivered_adm']:6.1f} {r['delivered_all']:6.1f} {r['joint_over_declared']:5.2f} "
+                  f"{r['adm_over_joint']:5.2f} {r['all_over_joint']:5.2f} {r['off_axis']:5.1f} "
+                  f"{r['tap_ops']:4d} {1e3 * r['v_margin_min']:6.1f} {r['outcome']} | {r['outcome_all']}")
         return
 
     def _go(out: Path) -> Dict[str, int]:

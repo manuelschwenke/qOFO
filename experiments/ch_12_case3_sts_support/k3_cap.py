@@ -343,6 +343,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     if (a.refine or a.with_refine) and any(seed_reps):
         ap.error("--refine/--with-refine bracket one noise realisation; not with --seed-reps > 0")
     ops = json.loads(a.ops.read_text(encoding="utf-8"))
+    # OPs captured on another host (e5wimi) used on e5power: pickles next to ops.json.
+    # Lazy import: k3_cost imports this module at load time.
+    from experiments.ch_12_case3_sts_support.k3_cost import resolve_paths
+    ops = resolve_paths(ops, a.ops)
     if a.windows:
         keep = {w.strip() for w in a.windows.split(",")}
         ops = {w: o for w, o in ops.items() if w in keep}

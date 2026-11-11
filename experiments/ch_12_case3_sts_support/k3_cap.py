@@ -37,6 +37,20 @@ the noise realisation is one per OP, shared by all its requests.  Results:
 one JSON per request under ``runs/`` (metrics + compact trajectory), resumable
 by the same call.
 
+Variants of the battery (ADDED 2026-11-11, author: taps held, more noise
+seeds, chi_OLTC = 1; each is its own run, the default reproduces run 0005):
+
+* ``--freeze-taps``: coupler taps held at the anchor position, the controller
+  told (as in K3-COST);
+* ``--seed-reps 1,2``: further noise realisations per OP; rep k uses seed
+  ``cfg seed + 1000 seed_k + 100000 k`` (rep 0 is the original) and its file
+  key ends in ``__s<k>``.  Not combinable with the refinement, which brackets
+  one realisation;
+* ``--gamma-oltc-q 1``: the STS controller's tap weight in the interface-Q
+  term (chi_OLTC; 0 as tuned) for this battery;
+* ``--with-refine``: the refinement pass right after the first grid, in the
+  same invocation.
+
 Run:
     python -m experiments.ch_12_case3_sts_support.k3_cap --ops <dir>/ops.json --jobs 30
     python -m experiments.ch_12_case3_sts_support.k3_cap --ops ... --refine --run-dir <run>
@@ -154,24 +168,30 @@ def _seed_k(window: str) -> int:
     return WINDOWS.index(window) + 1 if window in WINDOWS else 0
 
 
-def build_tasks(ops: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+def build_tasks(ops: Dict[str, Dict[str, Any]], *, freeze_taps: bool = False,
+                seed_reps: Sequence[int] = (0,),
+                gamma_oltc_q: Optional[float] = None) -> List[Dict[str, Any]]:
+    """First grid.  The defaults give the tasks of run 0005; the options only
+    add fields (and, for ``seed_rep`` > 0, a key suffix)."""
+    opt = dict(taps="frozen" if freeze_taps else "enabled", gamma_oltc_q=gamma_oltc_q)
     tasks = []
-    for w, op in sorted(ops.items()):
-        if "error" in op:
-            continue
-        k = _seed_k(w)
-        n = len(op["q_iface"])
-        tasks.append(dict(op=w, path=op["path"], seed_k=k, direction="zero",
-                          r=[0.0] * n, eta=0.0, grid="zero"))
-        ing = op.get("cair_ingredients")
-        for name, r in directions(n).items():
-            edge = declared_edge(r, op["cair_dmin"], op["cair_dmax"])
-            joint = joint_edge(r, ing) if ing else None
-            grid, etas = amplitudes(edge)
-            for eta in etas:
-                tasks.append(dict(op=w, path=op["path"], seed_k=k, direction=name,
-                                  r=r.tolist(), eta=float(eta), grid=grid, edge=edge,
-                                  joint_edge=joint))
+    for rep in seed_reps:
+        for w, op in sorted(ops.items()):
+            if "error" in op:
+                continue
+            k = _seed_k(w)
+            n = len(op["q_iface"])
+            tasks.append(dict(op=w, path=op["path"], seed_k=k, seed_rep=int(rep),
+                              direction="zero", r=[0.0] * n, eta=0.0, grid="zero", **opt))
+            ing = op.get("cair_ingredients")
+            for name, r in directions(n).items():
+                edge = declared_edge(r, op["cair_dmin"], op["cair_dmax"])
+                joint = joint_edge(r, ing) if ing else None
+                grid, etas = amplitudes(edge)
+                for eta in etas:
+                    tasks.append(dict(op=w, path=op["path"], seed_k=k, seed_rep=int(rep),
+                                      direction=name, r=r.tolist(), eta=float(eta), grid=grid,
+                                      edge=edge, joint_edge=joint, **opt))
     return tasks
 
 
@@ -222,6 +242,8 @@ def refine_tasks(ops: Dict[str, Dict[str, Any]], done: List[Dict[str, Any]]) -> 
     for d in done:
         if d["direction"] != "zero":
             by.setdefault((d["op"], d["direction"]), []).append(d)
+    if any(int(d.get("seed_rep", 0)) for d in done):
+        raise ValueError("refinement brackets one noise realisation; not with --seed-reps")
     out = []
     for (w, name), rows in by.items():
         rows.sort(key=lambda d: d["eta"])
@@ -237,7 +259,12 @@ def refine_tasks(ops: Dict[str, Dict[str, Any]], done: List[Dict[str, Any]]) -> 
 
 
 def _key(t: Dict[str, Any]) -> str:
-    return f"{t['op']}__{t['direction']}__{t['eta']:08.3f}"
+    rep = int(t.get("seed_rep", 0))
+    return f"{t['op']}__{t['direction']}__{t['eta']:08.3f}" + (f"__s{rep}" if rep else "")
+
+
+def _seed(cfg_seed: int, task: Dict[str, Any]) -> int:
+    return int(cfg_seed) + 1000 * int(task["seed_k"]) + 100000 * int(task.get("seed_rep", 0))
 
 
 _SNAP_CACHE: Dict[str, Any] = {}
@@ -249,10 +276,12 @@ def _one(task: Dict[str, Any], out_dir: str) -> Dict[str, Any]:
     snap = _SNAP_CACHE.get(task["path"])
     if snap is None:
         snap = _SNAP_CACHE[task["path"]] = sb.load_op(Path(task["path"]))
-    seed = int(snap["config"].measurement_noise.seed) + 1000 * int(task["seed_k"])
+    seed = _seed(snap["config"].measurement_noise.seed, task)
     dq = float(task["eta"]) * np.asarray(task["r"], dtype=float)
     try:
-        res = sb.run_request(snap, dq, horizon_s=HORIZON_S, noise_seed=seed)
+        res = sb.run_request(snap, dq, horizon_s=HORIZON_S, noise_seed=seed,
+                             freeze_taps=task.get("taps", "enabled") == "frozen",
+                             gamma_oltc_q=task.get("gamma_oltc_q"))
         m = request_metrics(res)
         traj = dict(t=[r["time_s"] - res["rows"][0]["time_s"] for r in res["rows"]],
                     q=[r["q_iface"] for r in res["rows"]],
@@ -301,7 +330,18 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--tag", default=None)
     ap.add_argument("--table", type=Path, default=None,
                     help="write <dir>/edges.csv from the requests in <dir>/runs; no simulation")
+    ap.add_argument("--freeze-taps", action="store_true",
+                    help="coupler taps held at the anchor position (controller told)")
+    ap.add_argument("--seed-reps", default="0",
+                    help="noise realisations per OP, e.g. 1,2 (0 = the original seed)")
+    ap.add_argument("--gamma-oltc-q", type=float, default=None,
+                    help="STS tap weight in the interface-Q term (chi_OLTC); default: as tuned")
+    ap.add_argument("--with-refine", action="store_true",
+                    help="run the refinement pass right after the first grid")
     a = ap.parse_args(argv)
+    seed_reps = [int(s) for s in a.seed_reps.split(",") if s.strip()]
+    if (a.refine or a.with_refine) and any(seed_reps):
+        ap.error("--refine/--with-refine bracket one noise realisation; not with --seed-reps > 0")
     ops = json.loads(a.ops.read_text(encoding="utf-8"))
     if a.windows:
         keep = {w.strip() for w in a.windows.split(",")}
@@ -327,10 +367,14 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     def _go(out: Path) -> Dict[str, int]:
         (out / "ops.json").write_text(json.dumps(ops, indent=1), encoding="utf-8")
         if a.refine:
-            tasks = refine_tasks(ops, _load_done(out))
-        else:
-            tasks = build_tasks(ops)
-        return simulate(out, tasks, a.jobs)
+            return simulate(out, refine_tasks(ops, _load_done(out)), a.jobs)
+        counts = simulate(out, build_tasks(ops, freeze_taps=a.freeze_taps, seed_reps=seed_reps,
+                                           gamma_oltc_q=a.gamma_oltc_q), a.jobs)
+        if a.with_refine:
+            print("refinement pass", flush=True)
+            for o, c in simulate(out, refine_tasks(ops, _load_done(out)), a.jobs).items():
+                counts[o] = counts.get(o, 0) + c
+        return counts
 
     if a.dev_out is not None:
         a.dev_out.mkdir(parents=True, exist_ok=True)
@@ -352,9 +396,16 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 "fractions": list(FRACTIONS), "abs_grid_mvar": list(ABS_GRID_MVAR),
                 "min_edge_mvar": MIN_EDGE_MVAR, "n_refine": N_REFINE,
                 "horizon_s": HORIZON_S, "refine_pass": bool(a.refine),
+                "with_refine": bool(a.with_refine),
+                "taps": "frozen at the anchor position, controller told" if a.freeze_taps
+                        else "enabled",
+                "gamma_oltc_q": (a.gamma_oltc_q if a.gamma_oltc_q is not None
+                                 else f"as tuned ({snap['controller'].config.gamma_oltc_q:g})"),
+                "seed_reps": seed_reps,
                 "references": "declared (CAIR marginal), joint (LP on the controller model, "
                               "other interfaces held, no taps), delivered (binding component)",
-                "noise": f"{cfg.measurement_noise.profile}, one seed per OP",
+                "noise": (f"{cfg.measurement_noise.profile}, one seed per OP and rep "
+                          "(cfg seed + 1000 seed_k + 100000 rep)"),
                 "jobs": a.jobs, "host": socket.gethostname()},
             time_series="6 captured anchors W1--W6, profiles held (fixed boundary)",
             note=a.note, tag=a.tag, resume=a.run_dir) as run:

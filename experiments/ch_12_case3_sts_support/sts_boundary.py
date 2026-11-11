@@ -323,6 +323,7 @@ def _row(net, ctrl, trafos, inner, step, time_s, q_set, out) -> Dict[str, Any]:
 def run_request(snapshot: Dict[str, Any], dq_mvar: Sequence[float], *,
                 horizon_s: float = 1800.0, noise_seed: Optional[int] = None,
                 freeze_taps: bool = False, boundary_shift_pu: Sequence[float] = (),
+                gamma_oltc_q: Optional[float] = None,
                 verbose: bool = False) -> Dict[str, Any]:
     """One independent request test from the captured state.
 
@@ -332,6 +333,11 @@ def run_request(snapshot: Dict[str, Any], dq_mvar: Sequence[float], *,
     magnitudes before the reference PF, keeping the angles (K3-COST).
     ``freeze_taps`` holds the coupler taps at the captured position; the
     controller's tap range is pinned to it, so the controller knows.
+    ``gamma_oltc_q`` (optional) overrides the STS controller's tap weight in
+    the interface-Q tracking term (chi_OLTC in the thesis; 0 as tuned in
+    ch:timescales).  The controller reads it at every step, so replacing the
+    config of this request's controller copy is enough (K3 counterfactual,
+    author 2026-11-11: "you can test for = 1").
     """
     t0 = time.perf_counter()
     cfg: MultiTSOConfig = snapshot["config"]
@@ -343,6 +349,8 @@ def run_request(snapshot: Dict[str, Any], dq_mvar: Sequence[float], *,
         for (i, _), dv in zip(src.iterrows(), boundary_shift_pu):
             net.ext_grid.at[i, "vm_pu"] = float(net.ext_grid.at[i, "vm_pu"]) + float(dv)
     ctrl = copy.deepcopy(snapshot["controller"])
+    if gamma_oltc_q is not None:
+        ctrl.config = dataclasses.replace(ctrl.config, gamma_oltc_q=float(gamma_oltc_q))
     if freeze_taps:
         # Taps unavailable, and the controller knows it: its tap range is
         # pinned to the captured position (an actuator-availability variant,
@@ -413,6 +421,7 @@ def run_request(snapshot: Dict[str, Any], dq_mvar: Sequence[float], *,
                 v_band=(float(c.v_min_pu), float(c.v_max_pu)),
                 q_base=q_base.tolist(), q_set=q_set.tolist(), rows=rows, caps=caps,
                 freeze_taps=bool(freeze_taps), boundary_shift_pu=list(boundary_shift_pu),
+                gamma_oltc_q=float(c.gamma_oltc_q),
                 pf_fail=pf_fail, wall_s=time.perf_counter() - t0)
 
 

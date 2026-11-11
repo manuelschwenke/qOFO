@@ -17,10 +17,15 @@ the interface P/Q vector, its sums, the coupler taps and the STS voltage range;
 and what K3-CAP needs: the CAIR declared at the anchor and its ingredients
 (sensitivity, IBG Q, IBG Q bounds), from which the joint edge is computed.
 
-Run (development; a production run goes through ``start_thesis_run``):
+Run (``python -X utf8``: the runner prints non-cp1252 characters):
 
-    python -m experiments.ch_12_case3_sts_support.k3_ops --out <dir> --jobs 6
-    python -m experiments.ch_12_case3_sts_support.k3_ops --out <dir> --augment   # older ops.json
+    python -X utf8 -m experiments.ch_12_case3_sts_support.k3_ops --jobs 6 --note "..."  # thesis run
+    python -X utf8 -m experiments.ch_12_case3_sts_support.k3_ops --out <dir> --jobs 6   # development
+    python -X utf8 -m experiments.ch_12_case3_sts_support.k3_ops --out <dir> --augment  # older ops.json
+
+Without ``--out`` the capture is a thesis run (``start_thesis_run``, target
+``ch:case_sts:boundary``); its ``ops.json`` is the ``--ops`` input of K3-CAP,
+K3-COST and K3-SWP.
 
 Author: Manuel Schwenke / Claude Code (2026-11-09)
 """
@@ -127,11 +132,36 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--sts", default="DSO_2")
     ap.add_argument("--windows", default=",".join(WINDOWS))
     ap.add_argument("--anchor-min", type=float, default=ANCHOR_MIN)
-    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--out", type=Path, default=None,
+                    help="development folder; no thesis run is created")
     ap.add_argument("--jobs", type=int, default=1)
     ap.add_argument("--augment", action="store_true",
                     help="add the CAIR ingredients to <out>/ops.json from its pickles; no capture")
+    ap.add_argument("--note", default="")
+    ap.add_argument("--tag", default=None)
     a = ap.parse_args(argv)
+    if a.out is None:
+        if a.augment:
+            ap.error("--augment needs --out")
+        import socket
+        from experiments.ch_11_case2_multisystem import variants as _v
+        from experiments.thesis_runs import start_thesis_run
+        wins = [w.strip() for w in a.windows.split(",") if w.strip()]
+        with start_thesis_run(
+                __file__, target="ch:case_sts:boundary", feeds=["fig:case_sts:capability"],
+                config=op_config(wins[0], a.anchor_min), paramset=_v.PARAMSET,
+                parameters={"sts": a.sts, "windows": {w: str(window_start(w)) for w in wins},
+                            "anchor": f"O3, undisturbed, {a.anchor_min:g} min after window start",
+                            "cair": "declared at the anchor (noisy packet, run seed) + ingredients",
+                            "jobs": a.jobs, "host": socket.gethostname()},
+                time_series=f"{len(wins)} window starts (tuning/scenarios_mc_v2.CONDITIONS), "
+                            f"{a.anchor_min:g} min closed loop each",
+                note=a.note, tag=a.tag) as run:
+            _capture(a, run.root)
+            run.describe_output("ops.json", "per OP: pickle path, reproduction check, interface P/Q, "
+                                            "taps, STS voltage range, CAIR intervals and ingredients")
+            run.describe_output("<W>_<STS>.pkl", "captured snapshot (sts_boundary.save_op)")
+        return
     a.out.mkdir(parents=True, exist_ok=True)
     if a.augment:
         ops = json.loads((a.out / "ops.json").read_text(encoding="utf-8"))
@@ -143,17 +173,21 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         with open(a.out / "ops.json", "w", encoding="utf-8") as fh:
             json.dump(ops, fh, indent=2)
         return
+    _capture(a, a.out)
+
+
+def _capture(a: argparse.Namespace, out: Path) -> None:
     wins = [w.strip() for w in a.windows.split(",") if w.strip()]
     with ProcessPoolExecutor(max_workers=max(1, a.jobs)) as ex:
-        futs = {w: ex.submit(capture_one, w, a.sts, str(a.out), a.anchor_min) for w in wins}
+        futs = {w: ex.submit(capture_one, w, a.sts, str(out), a.anchor_min) for w in wins}
         summary = {}
         for w, f in futs.items():
             try:
                 summary[w] = f.result()
             except Exception as exc:       # an OP without a PF solution is an outcome
                 summary[w] = dict(window=w, error=f"{type(exc).__name__}: {exc}")
-            print(w, json.dumps(summary[w].get("reproduction", summary[w].get("error"))))
-    with open(a.out / "ops.json", "w", encoding="utf-8") as fh:
+            print(w, json.dumps(summary[w].get("reproduction", summary[w].get("error"))), flush=True)
+    with open(out / "ops.json", "w", encoding="utf-8") as fh:
         json.dump(summary, fh, indent=2)
 
 

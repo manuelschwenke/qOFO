@@ -65,7 +65,9 @@ class GenCapabilityLimit(Controller):
         gen_indices: Sequence[int],
         params: Sequence[GeneratorParameters],
         *,
-        tol_mvar: float = 0.5,
+        tol_mvar: float = 1e-4,
+        tol_loose_mvar: float = 0.5,
+        n_tight: int = 25,
         in_service: bool = True,
         order: int = 1,
         level: int = 0,
@@ -78,7 +80,16 @@ class GenCapabilityLimit(Controller):
             raise ValueError("one GeneratorParameters per machine")
         self.gen_indices: List[int] = [int(g) for g in gen_indices]
         self.params: List[GeneratorParameters] = list(params)
+        # Tight by default (2026-11-11): with 0.5 Mvar the plant held a machine
+        # up to 0.45 Mvar beyond the curve the controllers compute, which made
+        # the capability constraint of OFO-SVR fire where the classical scheme
+        # is merely saturated (Case 1, SVR- vs OFO-SVR).  After ``n_tight``
+        # re-solves within one solve the loose tolerance applies, so a slow
+        # fixed point cannot exhaust run_control's iterations.
         self.tol = float(tol_mvar)
+        self.tol_loose = float(tol_loose_mvar)
+        self.n_tight = int(n_tight)
+        self._passes = 0
         #: Limit rewrites that forced a re-solve (diagnostic).
         self.n_resolves = 0
 
@@ -114,6 +125,7 @@ class GenCapabilityLimit(Controller):
 
     # ------------------------------------------------------------------
     def initialize_control(self, net: pp.pandapowerNet) -> None:
+        self._passes = 0
         self._write(net)
 
     def is_converged(self, net: pp.pandapowerNet) -> bool:
@@ -126,6 +138,7 @@ class GenCapabilityLimit(Controller):
         exhaust run_control's iterations)."""
         if net.res_gen.empty:
             return True
+        tol = self.tol if self._passes < self.n_tight else self.tol_loose
         lo, hi = self.limits(net)
         for k, g in enumerate(self.gen_indices):
             if not bool(net.gen.at[g, "in_service"]) or g not in net.res_gen.index:
@@ -135,14 +148,15 @@ class GenCapabilityLimit(Controller):
                 continue
             hi_w = float(net.gen.at[g, "max_q_mvar"])
             lo_w = float(net.gen.at[g, "min_q_mvar"])
-            if abs(hi[k] - hi_w) > self.tol and (q > hi[k] + self.tol or q >= hi_w - _CLAMP_MVAR):
+            if abs(hi[k] - hi_w) > tol and (q > hi[k] + tol or q >= hi_w - _CLAMP_MVAR):
                 return False
-            if abs(lo[k] - lo_w) > self.tol and (q < lo[k] - self.tol or q <= lo_w + _CLAMP_MVAR):
+            if abs(lo[k] - lo_w) > tol and (q < lo[k] - tol or q <= lo_w + _CLAMP_MVAR):
                 return False
         return True
 
     def control_step(self, net: pp.pandapowerNet) -> None:
         self._write(net)
+        self._passes += 1
         self.n_resolves += 1
 
     def held(self, net: pp.pandapowerNet, gen_indices: Sequence[int]) -> np.ndarray:
@@ -164,7 +178,7 @@ class GenCapabilityLimit(Controller):
 
 
 def install_gen_capability_limits(
-    net: pp.pandapowerNet, *, tol_mvar: float = 0.5,
+    net: pp.pandapowerNet, *, tol_mvar: float = 1e-4,
 ) -> Optional[GenCapabilityLimit]:
     """Attach one :class:`GenCapabilityLimit` for every machine except the
     reference machine and the temporary initialisation units, and write their

@@ -300,6 +300,10 @@ def make_config() -> MultiTSOConfig:
         # side at 1.03 +/- 0.02 pu after the initialisation, wider than the IBG Q(V)
         # dead band of +/- 0.01 (author decision 2026-11-10).
         coupler_relay_tol_pu=0.02,
+        # Plant OEL/UEL: every machine but the network equivalent is held on its
+        # capability curve, not at the static +-0.5 sn_mva box (author decision
+        # 2026-11-11, after Case 1 SVR held G3 80 Mvar above its stator limit).
+        plant_gen_oel=True,
         # -- DSO operating band: 0.02 pu margin to the grid-code limits ------
         # (author decision 2026-10-25; the DSO controllers held 0.90..1.10).
         dso_v_min_pu=0.92,

@@ -157,6 +157,7 @@ from sensitivity.numerical_h import (
 )
 from core.message import SetpointMessage, ShuntDisturbanceMessage
 from controller.slack_q_limit import install_slack_q_limit
+from controller.gen_capability_limit import install_gen_capability_limits
 from controller.der_qv_local_loop import (
     CosPhiConstLoop,
     QVLocalLoop,
@@ -2541,6 +2542,14 @@ def _run_multi_tso_dso_impl(
         if install_slack_q_limit(net, float(config.slack_q_limit_mvar)) is not None:
             print(f"[10.3] network equivalent: Q limited to "
                   f"+-{float(config.slack_q_limit_mvar):.0f} Mvar (plant)")
+    # Excitation limits of the other machines (author decision 2026-11-11):
+    # the plant holds Q on the capability curve the controllers use.
+    _oel = None
+    if getattr(config, "plant_gen_oel", False):
+        _oel = install_gen_capability_limits(net)
+        if _oel is not None:
+            print(f"[10.3] OEL/UEL: {len(_oel.gen_indices)} machines held on "
+                  f"their capability curve (plant)")
     if verbose >= 1:
         print(
             f"[10.3] Phase 3 (DER): installed {n_tso + n_dso} DER q_mode loops "
@@ -5829,6 +5838,8 @@ def _run_multi_tso_dso_impl(
                 rec.gen_q_headroom_mvar[z] = np.minimum(
                     q_max_cap - q_act, q_act - q_min_cap,
                 )
+                if _oel is not None:
+                    rec.gen_plant_q_held[z] = _oel.held(net, zd.gen_indices)
                 # Normalised reserve r_Q = min(q_max-q, q-q_min)/(q_max-q_min)
                 # for the TRACKING ERRORS & RESERVES live plot.  NaN where the
                 # capability band collapses (q_max == q_min).

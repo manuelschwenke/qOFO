@@ -1269,6 +1269,16 @@ class MultiTSOConfig:
     unlimited, after drawing 1181 Mvar).  ``None`` reproduces the earlier
     unlimited equivalent."""
 
+    plant_gen_oel: bool = False
+    """Over- and under-excitation limiter of every synchronous machine except
+    the reference machine (author decision 2026-11-11): the plant holds each
+    machine's Q on the capability curve at its solved P and terminal V
+    (:class:`controller.gen_capability_limit.GenCapabilityLimit`, the curve
+    the controllers use), instead of the static box ``±0.5·sn_mva``.  At a
+    limit the machine is PQ and its terminal voltage falls below the AVR
+    set-point.  ``False`` reproduces runs before 2026-11-11 (daily log
+    2026-11-11c); the thesis ``make_config`` sets ``True``."""
+
     scenario: str = "rural_700_north_res"
     """Network scenario registered in :mod:`network.ieee39.scenarios`.
     ``"base_410"`` and ``"rural_700"`` share the transmission-side wind

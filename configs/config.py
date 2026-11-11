@@ -568,6 +568,17 @@ class MultiTSOConfig:
     2026-10-30 (author decision).  Until then the TS-OFO and the central
     controller used [0.95, 1.07] (class default) and SVR [0.95, 1.05]."""
 
+    gen_vm_init_pu: Optional[float] = None  # added 2026-11-10
+    """AVR set-point (machine terminal voltage) at the start of a run.  ``None``
+    keeps the previous behaviour: the machines start at the voltage set-point
+    (``zone_v_setpoints_pu`` or ``v_setpoint_pu``, 1.03 pu).  With a value, every
+    synchronous machine starts there, and the machine-transformer taps of the
+    initialisation (Phase 1) still bring the grid side to ``v_setpoint_pu`` +/- the
+    tolerance, so the grid-side operating point is unchanged up to the tap step.
+    Author decision 2026-11-10: 1.00 pu, centred in [gen_vm_min_pu, gen_vm_max_pu],
+    so that the AVRs have 0.05 pu of set-point range in both directions instead of
+    +0.02 / -0.08 pu (Ch 9 v5 run: G3 and G7 held at 1.05 after the events)."""
+
     # -- AVR saturation handling (Feature B) -----------------------------------
     enable_avr_saturation_mode: bool = False
     """When True, enable the hysteretic AVR saturation classifier, the
@@ -577,6 +588,18 @@ class MultiTSOConfig:
     # -- DSO OLTC initialisation -----------------------------------------------
     oltc_init_v_target_pu: float = 1.03
     dso_oltc_init_tol_pu: float = 0.01
+    coupler_relay_tol_pu: Optional[float] = None  # added 2026-11-10
+    """Run-time band of the local coupler relays (the coupler DiscreteTapControls
+    kept in local DSO mode, i.e. L2, S1, O2 and every Case-1 variant).  The
+    initialisation (Phase 2) sets the start taps with ``dso_oltc_init_tol_pu``, so
+    all variants start from the same taps; afterwards the relays hold the 110 kV
+    side at ``oltc_init_v_target_pu`` +/- this value.  ``None`` keeps
+    ``dso_oltc_init_tol_pu`` (behaviour before 2026-11-10).  Author decision
+    2026-11-10: 0.02, wider than the IBG Q(V) dead band (``dso_qv_deadband_pu``
+    0.01), so that the droop acts before the tap changer; with +/- 0.01 the relay
+    band coincided with the dead band and the relays withdrew the droop support
+    (screen F:\\qOFO_screens\\2026-11-10_relay_band_pm002, daily log
+    2026-11-10e)."""
 
     # -- Zone partitioning -----------------------------------------------------
     use_fixed_zones:    bool  = True
@@ -1461,7 +1484,25 @@ class MultiTSOConfig:
     central_kappa_scope: str = "all"
     """Which actuator classes the factor kappa scales: ``"all"`` the whole
     ``g_w`` block; ``"discrete"`` only taps and banks (the continuous
-    actuators keep the selected weights)."""
+    actuators keep the selected weights); ``"blocks"`` the continuous TS block
+    (TS-connected IBGs, AVRs) to :attr:`central_lambda_target` and the STS
+    block (STS IBGs) to :attr:`central_lambda_target_sts`, then both by one
+    common factor so that the joint continuous loop gain does not exceed
+    :attr:`central_lambda_target`; taps, banks and couplers by the factor of
+    ``"all"`` (author decision 2026-11-10, screen 2026-11-10d)."""
+
+    central_lambda_target_sts: Optional[float] = None
+    """Loop-gain target of the STS block under ``central_kappa_scope =
+    "blocks"`` (Case 2: the paramset's ``design_lambda_max_B_sts``, the STS
+    layer's ceiling)."""
+
+    central_switch_g_w_rule: str = "kappa"
+    """``g_w`` of the transmission taps and banks of the central controller:
+    ``"kappa"`` the selected weights times the scope's kappa; ``"owner"`` the
+    per-switch curvature of the owning TS-OFO (``g_w,j = g_w,own,j *
+    h_j / h_own,j`` with ``h_j = sum_i g_v,i H_ij^2``), so that one switch
+    costs the central controller as much, relative to its voltage effect, as
+    its owner in the cascade (author decision 2026-11-10, rule C2)."""
 
     central_ts_discrete_cooldown: Optional[int] = None
     """Lock, in central steps, of a transmission tap or bank after it moved
@@ -1672,7 +1713,58 @@ class MultiTSOConfig:
     undoes every AVR set-point change the RPR makes, so the pilot error persists and
     the regional integrator winds the set-points down to ``v_set_min_pu`` (scenario E,
     run 0017: G10's machine tap +1 every 15 min, both area-1 machines at 0.95 pu).
-    Author 2026-11-05: "Keep fixed", and "use it in O1 also too keep it consistent"."""
+    Author 2026-11-05: "Keep fixed", and "use it in O1 also too keep it consistent".
+    With ``mt_setpoint_relay`` the machine transformers move by that rule instead
+    (the HV-voltage relay above stays off), with ``mt_hv_relay`` (LOC) by a 345 kV
+    relay.  NOTE (2026-11-10): the code holds the two network OLTCs at IEEE 12 as well,
+    not only the machine transformers ("couplers, network OLTCs ... keep their local
+    rules" above is not what the runner did); ``network_oltc_relay`` gives them
+    their local relay."""
+
+    mt_setpoint_relay: bool = False  # added 2026-11-10
+    """Local re-centring rule on the machine transformers of the variants whose machine
+    taps no MIQP dispatches (S1m, S1, O0, O1; in Case 2 S1 and S2).  It reads the AVR
+    set-point of the machine: at or above ``mt_relay_v_high_pu`` for
+    ``mt_relay_confirm_steps`` consecutive steps, one tap step raises the grid side
+    against the terminal, so the controller above can lower the set-point again;
+    at or below ``mt_relay_v_low_pu`` the opposite step.  One step per action, at most
+    one action per ``oltc_cooldown_s_mt`` (900 s, the TS-OFO lock).  It does not act
+    while the machine's reactive output is beyond ``mt_relay_q_util_max`` of its
+    capability in the direction of the step.  Unlike the HV-voltage relay of
+    ``fix_machine_taps`` it has no voltage target of its own, so it does not fight the
+    AVR loop: it acts only near the set-point bound (author decision 2026-11-10,
+    together with ``gen_vm_init_pu`` = 1.00 pu)."""
+    mt_relay_v_low_pu: float = 0.96
+    mt_relay_v_high_pu: float = 1.04
+    mt_relay_confirm_steps: int = 3
+    mt_relay_q_util_max: Optional[float] = 0.8
+    """Reserve condition of ``mt_setpoint_relay``: no raising step while
+    Q >= mt_relay_q_util_max * Q_max, no lowering step while
+    Q <= mt_relay_q_util_max * Q_min (capability curve of the controllers).  None
+    switches the condition off."""
+
+    mt_hv_relay: bool = False  # added 2026-11-10
+    """345 kV-side voltage relay on the machine transformers of the dispatchable
+    machines, for LOC only (``tso_mode='local'``, AVR set-points pinned): the
+    grid side is held at ``oltc_init_v_target_pu`` +/- ``mt_hv_relay_tol_pu``, one
+    tap per action, at most one action per ``oltc_cooldown_s_mt``.  With the AVRs
+    pinned the relay has a fixed target and does not fight the AVR loop, unlike
+    under SVR or a TS-OFO (author decision 2026-11-10: "if we have local control, we
+    would assume that ... controlling the 345 [kV side] to 1.03 per unit with a
+    +- 0.02 band would be an approach").  Needs ``fix_machine_taps=True`` (which
+    switches off the generic relay of all TS taps)."""
+    mt_hv_relay_tol_pu: float = 0.02
+
+    network_oltc_relay: bool = False  # added 2026-11-10
+    """Local relay on the two network OLTCs at IEEE 12 (12-11, 12-13, 345/345 kV, taps
+    on the bus-12 side) where no MIQP dispatches them: the bus-12 voltage is held at
+    ``oltc_init_v_target_pu`` +/- ``network_oltc_relay_tol_pu``, one tap per action,
+    15-min holding time.  O2, O3 and M dispatch these taps in their MIQP, so every
+    other variant gets this local law (author decision 2026-11-10).
+    ``fix_machine_taps=True`` holds them as well, contrary to its docstring before
+    2026-11-10; this switch gives them their local rule independently of the machine
+    transformers.  Needs ``fix_machine_taps=True``."""
+    network_oltc_relay_tol_pu: float = 0.02
 
     svr_rpr_voltage_priority: bool = False
     """Block machine RPR moves predicted to worsen the local pilot error.

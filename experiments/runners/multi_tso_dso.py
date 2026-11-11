@@ -61,7 +61,7 @@ import dataclasses
 import numpy as np
 import pandas as pd
 import pandapower as pp
-from pandapower.auxiliary import LoadflowNotConverged
+from pandapower.auxiliary import ControllerNotConverged, LoadflowNotConverged
 from numpy.typing import NDArray
 
 # ── Ensure project root is on sys.path when imported as a package module ─────
@@ -136,6 +136,8 @@ from core.plant import (
     ActuatorWrites,
     runpp_holding_taps,
     runpp_relays_held,
+    runpp_warm_staged,
+    snapshot_results,
     PandapowerStaticPlant,
     Plant,
     shunt_steps_for_buses,
@@ -169,6 +171,7 @@ from controller.gw_precondition import curvature_spectrum, precondition_g_w
 # ``tuning.ceilings``) can monkey-patch them on this module's namespace.
 from experiments.runners._multi_tso_helpers import (
     hold_area_couplers,
+    set_coupler_relay_band,
     taps_changed,
     _OLTCRateLimiter,
     _build_gen_mix_groups,
@@ -261,6 +264,102 @@ def _central_lambda(central_controller, central_cfg, meta, rule: str,
         raise ValueError(f"central_lambda_rule must be all|ch9|continuous, got {rule!r}")
     Cs = C[np.ix_(cols, cols)]
     return float(np.linalg.eigvalsh(0.5 * (Cs + Cs.T))[-1])
+
+
+def _central_column_groups(central_cfg, meta) -> Dict[str, List[int]]:
+    """Column groups of the central control vector
+    ``[Q_DER | V_gen | s_OLTC2w | s_shunt | s_OLTC3w]``.
+
+    ``ts``: TS-connected IBGs and AVRs; ``sts``: STS IBGs; ``switch``: the
+    transmission taps and banks; ``coupler``: the 3W coupler taps.
+    """
+    ts_der = {int(s) for s in meta.tso_der_indices}
+    n_der = len(central_cfg.der_indices)
+    k0 = n_der + len(central_cfg.gen_indices)
+    n_sw = len(central_cfg.oltc_trafo_indices) + len(central_cfg.shunt_bus_indices)
+    n_cpl = len(central_cfg.oltc_trafo3w_indices)
+    return {
+        "ts": ([k for k, d in enumerate(central_cfg.der_indices) if int(d) in ts_der]
+               + list(range(n_der, k0))),
+        "sts": [k for k, d in enumerate(central_cfg.der_indices) if int(d) not in ts_der],
+        "switch": list(range(k0, k0 + n_sw)),
+        "coupler": list(range(k0 + n_sw, k0 + n_sw + n_cpl)),
+    }
+
+
+def _block_lambda(H_v, g_v, g_w, cols) -> float:
+    """``lambda_max`` of the voltage-objective curvature over the columns ``cols``."""
+    A = np.sqrt(g_v)[:, None] * H_v[:, cols] / np.sqrt(g_w[cols])[None, :]
+    return float(np.linalg.eigvalsh(A.T @ A)[-1])
+
+
+def _central_block_g_w(H_v, g_v, g_w0, groups, target: float,
+                       target_sts: float) -> Tuple[NDArray[np.float64], Dict[str, float]]:
+    """``g_w`` of the central controller under ``central_kappa_scope='blocks'``.
+
+    Continuous columns: the TS block to ``target`` and the STS block to
+    ``target_sts`` (the ceilings of the two cascade layers), then both by one
+    common factor so that the joint continuous loop gain does not exceed
+    ``target``.  The blocks act on the same voltages, so the block targets
+    alone give a joint gain above 2 (2.64 at the R2 start, 2026-11-10d).
+    Taps, banks and couplers are scaled by ``kappa_all = max(lambda_joint /
+    target, 1)``, the factor of scope ``"all"``.
+    """
+    ts, sts = groups["ts"], groups["sts"]
+    cont = sorted(ts + sts)
+    g_w = np.asarray(g_w0, dtype=np.float64).copy()
+    kappa_all = max(_block_lambda(H_v, g_v, g_w, cont) / target, 1.0)
+    f_ts = _block_lambda(H_v, g_v, g_w, ts) / target if ts else 1.0
+    g_w[ts] *= f_ts
+    f_sts = _block_lambda(H_v, g_v, g_w, sts) / target_sts if sts else 1.0
+    g_w[sts] *= f_sts
+    common = max(_block_lambda(H_v, g_v, g_w, cont) / target, 1.0)
+    g_w[cont] *= common
+    disc = groups["switch"] + groups["coupler"]
+    g_w[disc] *= kappa_all
+    return g_w, {"kappa_all": kappa_all, "ts": f_ts * common,
+                 "sts": f_sts * common, "common": common}
+
+
+def _central_owner_switch_g_w(H_v, g_v, g_w, central_cfg, zone_defs,
+                              g_w_tap_owner: float, g_w_bank_owner: float
+                              ) -> Tuple[NDArray[np.float64], Dict[str, float]]:
+    """``g_w`` of the transmission taps and banks under
+    ``central_switch_g_w_rule='owner'`` (rule C2, author 2026-11-10).
+
+    One switch of device j costs the central controller as much, relative to
+    its voltage effect, as it costs its owner, the TS-OFO of its zone:
+    ``g_w,j = g_w,own,j * h_j / h_own,j`` with ``h_j = sum_i g_v,i H_ij^2``
+    over the central controller's rows and ``h_own,j`` over the owner zone's
+    TS buses, both on the central controller's full-network ``H`` (the zone
+    models of the cascade have no column for the tap of a zone's promoted
+    slack machine).  Since the central rows contain the owner's,
+    ``h_j >= h_own,j``: no switch is cheaper than in the cascade.  A device
+    with ``h_own,j = 0`` (out of service at the start) keeps its ``g_w``.
+    """
+    row_of = {int(b): i for i, b in enumerate(central_cfg.voltage_bus_indices)}
+    owner_rows: Dict[Tuple[str, int], List[int]] = {}
+    for zd in zone_defs.values():
+        rows = [row_of[int(b)] for b in zd.v_bus_indices if int(b) in row_of]
+        for t in zd.oltc_trafo_indices:
+            owner_rows[("tap", int(t))] = rows
+        for b in zd.shunt_bus_indices:
+            owner_rows[("bank", int(b))] = rows
+    devices = ([("tap", int(t), g_w_tap_owner) for t in central_cfg.oltc_trafo_indices]
+               + [("bank", int(b), g_w_bank_owner) for b in central_cfg.shunt_bus_indices])
+    k0 = len(central_cfg.der_indices) + len(central_cfg.gen_indices)
+    g_w = np.asarray(g_w, dtype=np.float64).copy()
+    factors: Dict[str, float] = {}
+    for k, (kind, idx, gw_own) in enumerate(devices):
+        j = k0 + k
+        rows = owner_rows[(kind, idx)]
+        h_own = float(np.sum(g_v[rows] * H_v[rows, j] ** 2))
+        if h_own <= 0.0:
+            continue
+        ratio = float(np.sum(g_v * H_v[:, j] ** 2)) / h_own
+        g_w[j] = float(gw_own) * ratio
+        factors[f"{kind} {idx}"] = ratio
+    return g_w, factors
 
 
 def _central_curvature_spectrum(central_controller, central_cfg):
@@ -926,6 +1025,11 @@ def _run_multi_tso_dso_impl(
                 if z in _sched:
                     for s in ss:
                         net.sgen.at[s, "qv_vref_pu"] = float(_sched[z])
+    # Machine terminals at ``gen_vm_init_pu`` (author decision 2026-11-10).  They
+    # are moved there at the end of Phase 1 (step [10.1], terminal ramp), where the
+    # machine-transformer taps keep the grid side at v_setpoint_pu +/- tol.  Until
+    # then the machines stay at the voltage set-point as before.
+    _gen_vm_init = getattr(config, "gen_vm_init_pu", None)
 
     # ── Partition machine-transformer OLTCs per zone ───────────────────────────
     # Exclude the slack gen's machine trafo from the controllable OLTC set.
@@ -2222,6 +2326,50 @@ def _run_multi_tso_dso_impl(
     if verbose >= 1:
         print(f"  [T] Phase 1 pp.runpp(run_control=True): {perf_counter() - _t:.2f} s")
 
+    # -- Phase 1b: machine terminals to gen_vm_init_pu (2026-11-10) -------------
+    # Homotopy in steps of at most 0.005 pu from the converged Phase-1 point, each
+    # step solved from the previous result with the machine-transformer tap
+    # controllers above active, so the grid (345 kV) side stays at v_init_mt +/-
+    # tol_pu.  Before each step the machine taps are moved at least to the ratio
+    # v_init_mt / V_terminal: a grid side held by a temporary PV unit (G4 and W3 at
+    # IEEE 19) never leaves the band, and its tap would otherwise stay at 0 while the
+    # machine absorbs the difference.  A direct start at the final terminal voltage
+    # did not converge from the DC start (2026-11-10).
+    if _gen_vm_init is not None and abs(float(_gen_vm_init) - float(v_init_mt)) > 1e-9:
+        _v0, _v1 = float(v_init_mt), float(_gen_vm_init)
+        _mach = [g for g in net.gen.index if str(net.gen.at[g, "name"]) != "_TEMP_INIT"]
+        _mts = [int(t) for t, g in zip(meta.machine_trafo_indices,
+                                       meta.machine_trafo_gen_map) if int(g) >= 0]
+        _n_ramp = int(np.ceil(abs(_v0 - _v1) / 0.005 - 1e-9))
+        for _v in np.linspace(_v0, _v1, _n_ramp + 1)[1:]:
+            net.gen.loc[_mach, "vm_pu"] = float(_v)
+            for _t in _mts:
+                if not bool(net.trafo.at[_t, "in_service"]):
+                    continue
+                _st = float(net.trafo.at[_t, "tap_step_percent"]) / 100.0
+                if _st == 0.0:
+                    continue
+                _sg = 1 if str(net.trafo.at[_t, "tap_side"]) == "hv" else -1
+                _pre = int(net.trafo.at[_t, "tap_neutral"]) + _sg * int(
+                    round((_v0 / float(_v) - 1.0) / _st))
+                _pre = max(int(net.trafo.at[_t, "tap_min"]),
+                           min(int(net.trafo.at[_t, "tap_max"]), _pre))
+                _cur = int(net.trafo.at[_t, "tap_pos"])
+                # move toward the ratio only, never back past it
+                if (_pre - _cur) * _sg * np.sign(_v0 - _v1) > 0:
+                    net.trafo.at[_t, "tap_pos"] = _pre
+            pp.runpp(net, run_control=True, calculate_voltage_angles=True,
+                     init="results", max_iteration=50,
+                     distributed_slack=config.distributed_slack,
+                     enforce_q_lims=config.enforce_q_lims_plant)
+        if verbose >= 1:
+            _hv = {int(t): round(float(net.res_bus.at[int(net.trafo.at[t, "hv_bus"]), "vm_pu"]), 4)
+                   for t in _mts if bool(net.trafo.at[t, "in_service"])}
+            print(f"[10.1b] machine terminals ramped {_v0:.3f} -> {_v1:.3f} pu in "
+                  f"{_n_ramp} steps (gen_vm_init_pu); machine taps "
+                  f"{ {t: int(net.trafo.at[t, 'tap_pos']) for t in _mts} }, "
+                  f"grid-side V {_hv}")
+
     # Transfer Q from temp-PV-gens to STATCOM sgens, then drop temp gens.
     for gi, si in _tmp_map.items():
         net.sgen.at[si, "q_mvar"] = float(net.res_gen.at[gi, "q_mvar"])
@@ -2299,6 +2447,25 @@ def _run_multi_tso_dso_impl(
     elif verbose >= 1:
         print(f"  [local DSO] Kept {len(net.controller)} coupler OLTC "
               f"DiscreteTapControl(s) active for simulation.")
+
+    # Run-time band of the kept coupler relays (author decision 2026-11-10): the
+    # start taps above come from the +/- dso_oltc_init_tol_pu initialisation, the
+    # same for every variant; from here on the relays hold the 110 kV side at
+    # v_init_dso +/- coupler_relay_tol_pu, wider than the IBG Q(V) dead band.
+    _cpl_tol = getattr(config, "coupler_relay_tol_pu", None)
+    if _local_dso and not _central and _cpl_tol is not None:
+        _cpl_tol = float(_cpl_tol)
+        if not 0.0 < _cpl_tol < 0.1:
+            raise ValueError(f"coupler_relay_tol_pu must lie in (0, 0.1), got {_cpl_tol}")
+        _cpl_idx = {int(t) for hv in meta.hv_networks for t in hv.coupling_trafo_indices}
+        _n_cpl = set_coupler_relay_band(net, _cpl_idx, v_init_dso, _cpl_tol)
+        if _n_cpl != len(_cpl_idx):
+            raise RuntimeError(
+                f"coupler_relay_tol_pu: {_n_cpl} coupler relays found, "
+                f"{len(_cpl_idx)} couplers in the network")
+        if verbose >= 1:
+            print(f"  [local DSO] coupler relay band {v_init_dso:.3f} +-{_cpl_tol:.3f} p.u. "
+                  f"on {_n_cpl} couplers (start taps from +-{tol_pu:.3f})")
 
     # ── Phase 3 (DER): install plant-side q_mode loops ──
     # Phase 1/2 init has settled; now install QVLocalLoop / CosPhiConstLoop
@@ -2707,9 +2874,39 @@ def _run_multi_tso_dso_impl(
                     np.asarray(central_controller.params.g_w, dtype=np.float64),
                     (central_controller.n_controls,))
             _gw0 = np.asarray(_gw0, dtype=np.float64).copy()
+            _gw_new = None
+            _switch_rule = config.central_switch_g_w_rule
+            if _switch_rule not in ("kappa", "owner"):
+                raise ValueError("central_switch_g_w_rule must be kappa|owner")
+            if _switch_rule == "owner" and (
+                    _rule != "continuous" or config.central_kappa_scope == "discrete"):
+                raise ValueError(
+                    "central_switch_g_w_rule='owner' sets the g_w of the taps and "
+                    "banks outside the loop gain; it requires central_lambda_rule="
+                    "'continuous' and a kappa scope other than 'discrete'")
+            if config.central_kappa_scope == "blocks":
+                # The continuous TS and STS blocks get the ceilings of their
+                # cascade layers, then one common factor caps the joint gain.
+                if _rule != "continuous":
+                    raise ValueError("central_kappa_scope='blocks' requires "
+                                     "central_lambda_rule='continuous'")
+                if config.central_lambda_target_sts is None:
+                    raise ValueError("central_kappa_scope='blocks' requires "
+                                     "central_lambda_target_sts")
+                _Hv_c, _gv_c = central_controller.voltage_curvature_inputs()
+                _gw_new, _blk = _central_block_g_w(
+                    _Hv_c, _gv_c, _gw0, _central_column_groups(central_cfg, meta),
+                    _target, float(config.central_lambda_target_sts))
+                central_gw_kappa = _blk["kappa_all"]
+                print(f"  [central] blocks: g_w TS x {_blk['ts']:.4g}, STS x "
+                      f"{_blk['sts']:.4g} (common factor {_blk['common']:.4g}; "
+                      f"targets TS {_target:.4g}, STS "
+                      f"{float(config.central_lambda_target_sts):.4g}); taps, "
+                      f"banks, couplers x kappa_all {central_gw_kappa:.4g}",
+                      flush=True)
             # kappa only ever slows M down: a loop gain below the target is
             # left as it is (the selected weights).
-            if _lam_c > _target:
+            elif _lam_c > _target:
                 if config.central_kappa_scope == "all":
                     central_gw_kappa = _lam_c / _target
                     _gw_new = _gw0 * central_gw_kappa
@@ -2736,7 +2933,17 @@ def _run_multi_tso_dso_impl(
                                + len(central_cfg.gen_indices))
                     _gw_new[_n_cont:] *= central_gw_kappa
                 else:
-                    raise ValueError("central_kappa_scope must be all|discrete")
+                    raise ValueError("central_kappa_scope must be all|discrete|blocks")
+            if _switch_rule == "owner":
+                _Hv_c, _gv_c = central_controller.voltage_curvature_inputs()
+                _gw_new, _own = _central_owner_switch_g_w(
+                    _Hv_c, _gv_c, _gw0 if _gw_new is None else _gw_new,
+                    central_cfg, zone_defs, float(config.g_w_tso_oltc),
+                    float(config.g_w_tso_shunt))
+                print("  [central] switch g_w from the owner's curvature (x g_w "
+                      "of the owning TS-OFO): " + ", ".join(
+                          f"{k} {v:.3g}" for k, v in _own.items()), flush=True)
+            if _gw_new is not None:
                 central_controller.apply_preconditioned_g_w(_gw_new)
             _lam_new = _central_lambda(central_controller, central_cfg, meta, _rule)
             print(f"  [central] rule {_rule}, scope {config.central_kappa_scope}: "
@@ -3163,9 +3370,13 @@ def _run_multi_tso_dso_impl(
     if _local_tso:
         # (1) Pin generator AVR setpoints.  Under SVR this is only the starting
         # point: the RPR writes net.gen.vm_pu from the first dispatch onward.
-        net.gen.loc[:, "vm_pu"] = float(config.v_setpoint_pu)
+        # The pin is the start value of the terminals (gen_vm_init_pu, 2026-11-10),
+        # which the Phase-1 taps were set for; without it the voltage set-point.
+        _vm_pin = (float(_gen_vm_init) if _gen_vm_init is not None
+                   else float(config.v_setpoint_pu))
+        net.gen.loc[:, "vm_pu"] = _vm_pin
         if verbose >= 1:
-            print(f"  [local TSO] Pinned net.gen.vm_pu = {config.v_setpoint_pu:.3f} "
+            print(f"  [local TSO] Pinned net.gen.vm_pu = {_vm_pin:.3f} "
                   f"on {len(net.gen)} synchronous machines")
 
     if _install_local_taps:
@@ -3228,7 +3439,8 @@ def _run_multi_tso_dso_impl(
     # :mod:`controller.local_rules` for the divergence that rules out the
     # latter on machine transformers under SVR.  The slack machine's
     # transformer stays held, as it is excluded from the MIQP too.
-    from controller.local_rules import BankRelay, LocalDiscreteRules, TapRelay
+    from controller.local_rules import (BankRelay, LocalDiscreteRules,
+                                        SetpointTapRelay, TapRelay)
     _tap_relays: List[TapRelay] = []
     # With ``fix_machine_taps`` the machine taps stay at their start position: under SVR
     # (and a TS-OFO on the AVRs) the relay undoes the AVR set-point changes (author
@@ -3278,14 +3490,106 @@ def _run_multi_tso_dso_impl(
                 v_high_pu=config.shunt_local_v_ref_pu + config.shunt_local_dv_pu,
                 confirm_steps=int(config.shunt_local_confirm_steps),
             ))
+    # Set-point re-centring rule on the machine transformers (2026-11-10, see
+    # MultiTSOConfig.mt_setpoint_relay).  Only where no MIQP dispatches the
+    # machine taps and the HV-voltage relay is off; dispatchable machines only
+    # (not the slack / network equivalent, whose AVR reference is withheld).
+    _sp_relays: List[SetpointTapRelay] = []
+    if bool(getattr(config, "mt_setpoint_relay", False)):
+        if _central or not (_svr_tso or _tso_oltc_local):
+            raise ValueError(
+                "mt_setpoint_relay needs machine taps outside the MIQP "
+                "(tso_mode='svr' or tso_oltc_mode='local'), not central mode")
+        if not _fix_mt:
+            raise ValueError(
+                "mt_setpoint_relay replaces the HV-voltage relay of the machine "
+                "transformers: set fix_machine_taps=True")
+        _hold_sp = (config.oltc_cooldown_s_mt
+                    if config.oltc_cooldown_s_mt is not None
+                    else config.oltc_cooldown_s)
+        _gen_zone = {int(g): (z, k) for z, zd_ in zone_defs.items()
+                     for k, g in enumerate(zd_.gen_indices)}
+
+        def _q_limits_of(z_: int, k_: int):
+            _ab = tso_controllers[z_].actuator_bounds
+            _gens = [int(g) for g in zone_defs[z_].gen_indices]
+
+            def _lim(net_):
+                _p = np.array([float(net_.res_gen.at[g, "p_mw"]) for g in _gens])
+                _v = np.array([float(net_.gen.at[g, "vm_pu"]) for g in _gens])
+                _lo, _hi = _ab.compute_gen_q_bounds(np.nan_to_num(_p), _v)
+                return float(_lo[k_]), float(_hi[k_])
+            return _lim
+
+        for _tidx, _gidx in zip(meta.machine_trafo_indices, meta.machine_trafo_gen_map):
+            _gidx = int(_gidx)
+            if (_gidx < 0 or _gidx in _non_dispatchable_gens
+                    or _gidx not in _gen_zone
+                    or int(net.trafo.at[_tidx, "lv_bus"]) in slack_gen_term_buses):
+                continue
+            _z, _k = _gen_zone[_gidx]
+            _qmax = getattr(config, "mt_relay_q_util_max", None)
+            _sp_relays.append(SetpointTapRelay(
+                trafo_idx=int(_tidx), gen_idx=_gidx,
+                v_low_pu=float(config.mt_relay_v_low_pu),
+                v_high_pu=float(config.mt_relay_v_high_pu),
+                hold_s=float(_hold_sp),
+                confirm_steps=int(config.mt_relay_confirm_steps),
+                q_util_max=(float(_qmax) if _qmax is not None else None),
+                q_limits=_q_limits_of(_z, _k),
+            ))
+    # 345 kV-side relays added 2026-11-10 (MultiTSOConfig.mt_hv_relay for LOC,
+    # network_oltc_relay for the two OLTCs at IEEE 12).  Both need the generic
+    # relay of all TS taps above to be off (fix_machine_taps=True).
+    _mt_hv = bool(getattr(config, "mt_hv_relay", False))
+    _nw_hv = bool(getattr(config, "network_oltc_relay", False))
+    if (_mt_hv or _nw_hv) and not _central:
+        if not _fix_mt:
+            raise ValueError("mt_hv_relay / network_oltc_relay need fix_machine_taps=True")
+        if _mt_hv and config.tso_mode != "local":
+            raise ValueError("mt_hv_relay is for LOC only (pinned AVR set-points): "
+                             "under SVR or a TS-OFO it fights the AVR loop")
+        if not (_local_tso or _svr_tso or _tso_oltc_local):
+            raise ValueError("mt_hv_relay / network_oltc_relay need the TS taps "
+                             "outside the MIQP")
+        _hold_hv = (config.oltc_cooldown_s_mt
+                    if config.oltc_cooldown_s_mt is not None
+                    else config.oltc_cooldown_s)
+        for _tidx, _gidx in zip(meta.machine_trafo_indices, meta.machine_trafo_gen_map):
+            _gidx = int(_gidx)
+            if int(net.trafo.at[_tidx, "lv_bus"]) in slack_gen_term_buses:
+                continue
+            if _gidx < 0 and _nw_hv:
+                _tol = float(config.network_oltc_relay_tol_pu)
+            elif (_gidx >= 0 and _mt_hv and _gidx not in _non_dispatchable_gens):
+                _tol = float(config.mt_hv_relay_tol_pu)
+            else:
+                continue
+            _tap_relays.append(TapRelay(
+                trafo_idx=int(_tidx),
+                v_ref_pu=float(config.oltc_init_v_target_pu),
+                tol_pu=_tol, hold_s=float(_hold_hv)))
+        if verbose >= 1:
+            print(f"  [local rules] 345 kV relays: machine transformers "
+                  f"{'+/- %.3f pu' % config.mt_hv_relay_tol_pu if _mt_hv else 'off'}, "
+                  f"network OLTCs at IEEE 12 "
+                  f"{'+/- %.3f pu' % config.network_oltc_relay_tol_pu if _nw_hv else 'off'} "
+                  f"-> {[r.trafo_idx for r in _tap_relays]}")
     _local_rules = LocalDiscreteRules(
         _tap_relays, _bank_relays,
-        mutual_exclusion=config.shunt_sts_mutual_exclusion)
+        mutual_exclusion=config.shunt_sts_mutual_exclusion,
+        setpoint_taps=_sp_relays)
     if verbose >= 1 and _local_rules:
         print(f"  [local rules] {len(_tap_relays)} TS tap relay(s) "
               f"(HV side {config.oltc_init_v_target_pu:.3f} +/- "
-              f"{config.dso_oltc_init_tol_pu:.3f} pu), "
+              f"{sorted({round(r.tol_pu, 4) for r in _tap_relays}) or config.dso_oltc_init_tol_pu} pu), "
               f"{len(_bank_relays)} bank relay(s)")
+    if verbose >= 1 and _sp_relays:
+        print(f"  [local rules] {len(_sp_relays)} machine-transformer set-point "
+              f"relay(s) on gen(s) {[r.gen_idx for r in _sp_relays]} "
+              f"(AVR set-point {config.mt_relay_v_low_pu:.2f} / "
+              f"{config.mt_relay_v_high_pu:.2f} pu, {config.mt_relay_confirm_steps} steps, "
+              f"hold {_hold_sp:.0f} s, reserve {config.mt_relay_q_util_max})")
 
     # ── SVR reference construction (thesis variant S1) ────────────────────
     # Built AFTER the local tap controls are installed and the plant has been
@@ -5220,6 +5524,12 @@ def _run_multi_tso_dso_impl(
             _local_acted = bool(_local_actions)
         _needs_end_pf = (_miqp_acted or _contingency_fired_this_step
                          or _local_acted)
+        # The last converged state, for the warm re-solve of a diverged
+        # end-of-step PF below: taken BEFORE the Q(V) seed, which writes the
+        # DER outputs of a linearised equilibrium that can be far off on a
+        # stressed post-event point (2026-11-10, Case 1 SVR).
+        _end_snap = (snapshot_results(net)
+                     if _needs_end_pf and isinstance(plant, PandapowerStaticPlant) else None)
         if (_needs_end_pf and isinstance(plant, PandapowerStaticPlant)
                 and not config.disable_qv_seed):
             # Warm-start QVLocalLoops from the linear closed-loop
@@ -5248,8 +5558,13 @@ def _run_multi_tso_dso_impl(
                     # connect) when run_control=True is also active: the
                     # local Q(V) droop and the PV→PQ flips from
                     # enforce_q_lims interact and oscillate within the 50-NR
-                    # iteration budget.  Fall back to a flat-start retry
-                    # without Q-limit enforcement so the timestep still
+                    # iteration budget.  First a warm, staged re-solve from
+                    # the last converged state that keeps the Q limits
+                    # (runpp_warm_staged, 2026-11-10: Case 1 SVR at the
+                    # 250 Mvar connection, where the flat start below
+                    # diverged although the plant has a solution).  Only if
+                    # that fails too, the old fallback: a flat-start retry
+                    # without Q-limit enforcement, so the timestep still
                     # records a converged state; the next step's PFs (post-
                     # profile, post-contingency, or the next end-of-step PF
                     # itself) re-attempt with the clamp on a more relaxed
@@ -5259,14 +5574,29 @@ def _run_multi_tso_dso_impl(
                     if verbose >= 1:
                         print(f"  [Step {step}] end-of-step PF with "
                               f"enforce_q_lims={config.enforce_q_lims_plant} "
-                              f"diverged; retrying flat-start unclipped...")
-                    runpp_holding_taps(net, run_control=_run_control,
-                             calculate_voltage_angles=True,
-                             max_iteration=100,
-                             max_iter=300,
-                             distributed_slack=config.distributed_slack,
-                             enforce_q_lims=False,
-                             init='flat')
+                              f"diverged; retrying warm from the last "
+                              f"converged state...")
+                    try:
+                        _how = runpp_warm_staged(
+                            net, _end_snap,
+                            calculate_voltage_angles=True,
+                            max_iteration=100,
+                            max_iter=300,
+                            distributed_slack=config.distributed_slack,
+                            enforce_q_lims=config.enforce_q_lims_plant)
+                        if verbose >= 1:
+                            print(f"  [Step {step}] warm re-solve converged ({_how})")
+                    except (LoadflowNotConverged, ControllerNotConverged):
+                        if verbose >= 1:
+                            print(f"  [Step {step}] warm re-solve diverged too; "
+                                  f"retrying flat-start unclipped...")
+                        runpp_holding_taps(net, run_control=_run_control,
+                                 calculate_voltage_angles=True,
+                                 max_iteration=100,
+                                 max_iter=300,
+                                 distributed_slack=config.distributed_slack,
+                                 enforce_q_lims=False,
+                                 init='flat')
             elif not isinstance(plant, PandapowerStaticPlant):
                 # No MIQP acted this step, but RMS time must still flow
                 # (the static plant's operating point is already final).

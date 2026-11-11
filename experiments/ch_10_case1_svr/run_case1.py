@@ -235,6 +235,9 @@ def base_config(minutes: int = HORIZON_MIN, scenario: Optional[str] = None) -> M
         cfg = dataclasses.replace(cfg, contingencies=list(spec["events"]()))
         if spec.get("start"):
             cfg = dataclasses.replace(cfg, start_time=_dt.datetime.fromisoformat(str(spec["start"])))
+        if spec.get("config"):
+            # Scenario-bound settings, e.g. the commitment window of A180 (2026-11-11).
+            cfg = dataclasses.replace(cfg, **dict(spec["config"]))
     return apply_paramset(cfg, PARAMSET, verbose=False)
 
 

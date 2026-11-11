@@ -99,6 +99,20 @@ def test_limits_follow_the_operating_point_between_solves():
     assert abs(float(net.res_gen.at[0, "q_mvar"]) - hi) <= ctrl.tol
 
 
+def test_a_solve_without_q_limits_converges_and_leaves_q_free():
+    # The runner's first post-contingency attempt runs without enforce_q_lims;
+    # the limiter must accept it once its limits are current (2026-11-11:
+    # Case 1 at the 250 Mvar connection hit ControllerNotConverged).
+    net = _net(1.05)
+    ctrl = install_gen_capability_limits(net)
+    pp.runpp(net, run_control=True, enforce_q_lims=False, max_iteration=50)
+    lo, hi = _curve(net)
+    assert float(net.res_gen.at[0, "q_mvar"]) > hi + 10.0
+    assert float(net.res_gen.at[0, "vm_pu"]) == pytest.approx(1.05)
+    _solve(net)                             # then the clamped solve
+    assert abs(float(net.res_gen.at[0, "q_mvar"]) - _curve(net)[1]) <= ctrl.tol
+
+
 def test_reference_machine_and_init_units_are_excluded():
     net = _net(1.0)
     pp.create_gen(net, 0, p_mw=0.0, vm_pu=1.0, sn_mva=100.0, max_p_mw=100.0,

@@ -117,6 +117,13 @@ class GenCapabilityLimit(Controller):
         self._write(net)
 
     def is_converged(self, net: pp.pandapowerNet) -> bool:
+        """Re-solve only where a written limit is stale (off the curve at the
+        solved point by more than ``tol_mvar``) and matters: the machine is
+        held at it or beyond the current curve.  Once the written limits are
+        current the solve is accepted, also a solve run without Q-limit
+        enforcement (the post-contingency first attempt of the runner), which
+        the limiter cannot change (FIX 2026-11-11: such a solve used to
+        exhaust run_control's iterations)."""
         if net.res_gen.empty:
             return True
         lo, hi = self.limits(net)
@@ -126,13 +133,11 @@ class GenCapabilityLimit(Controller):
             q = float(net.res_gen.at[g, "q_mvar"])
             if not np.isfinite(q):
                 continue
-            if q > hi[k] + self.tol or q < lo[k] - self.tol:
+            hi_w = float(net.gen.at[g, "max_q_mvar"])
+            lo_w = float(net.gen.at[g, "min_q_mvar"])
+            if abs(hi[k] - hi_w) > self.tol and (q > hi[k] + self.tol or q >= hi_w - _CLAMP_MVAR):
                 return False
-            if (abs(q - float(net.gen.at[g, "max_q_mvar"])) <= _CLAMP_MVAR
-                    and abs(hi[k] - float(net.gen.at[g, "max_q_mvar"])) > self.tol):
-                return False
-            if (abs(q - float(net.gen.at[g, "min_q_mvar"])) <= _CLAMP_MVAR
-                    and abs(lo[k] - float(net.gen.at[g, "min_q_mvar"])) > self.tol):
+            if abs(lo[k] - lo_w) > self.tol and (q < lo[k] - self.tol or q <= lo_w + _CLAMP_MVAR):
                 return False
         return True
 

@@ -72,6 +72,16 @@ SCENARIOS: Dict[str, Dict[str, object]] = {
         title="REFERENCE: G4 out (area 3), 250 Mvar at bus 12 (area 2), tie 17-27 out",
         events=lambda: [_gen(2, _at(30, 40)), _load(11, 250.0, _at(120, 100)),
                         _line(25, _at(210, 140))]),
+    # Case 1 reference run R1 with the plant OEL (author 2026-11-11: "if the
+    # reactive load is too big in R1, we can also go down to 150 Mvar or 200
+    # Mvar"): A with 200 Mvar.  At 250 Mvar the OEL holds G3 and OFO leaves
+    # the solvable region three minutes after the step (plant re-solves in 6
+    # of 8 steps, the guard's copy unsolvable); at 200 Mvar it runs through
+    # (qOFO daily log 2026-11-11e).
+    "A200": dict(
+        title="R1: G4 out (area 3), 200 Mvar at bus 12 (area 2), tie 17-27 out",
+        events=lambda: [_gen(2, _at(30, 40)), _load(11, 200.0, _at(120, 100)),
+                        _line(25, _at(210, 140))]),
     "B": dict(
         title="area-2 stress: G3 out, line 4-14 out, 250 Mvar at bus 8",
         events=lambda: [_gen(1, _at(30, 40)), _line(7, _at(120, 100)),

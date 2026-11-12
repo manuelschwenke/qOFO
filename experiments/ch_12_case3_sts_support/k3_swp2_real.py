@@ -90,7 +90,7 @@ def prepare(snapshot: Dict[str, Any], var: Dict[str, Any], *, noise_seed: int) -
                 q_set_coupled_mvar=snapshot.get("q_set_coupled_mvar"))
 
 
-def _settle_one(variant: str, ops_path: str, zones: Dict[int, int], out: str) -> Dict[str, Any]:
+def _settle_one(variant: str, window: str, ops_path: str, zones: Dict[int, int], out: str) -> Dict[str, Any]:
     import warnings
     warnings.filterwarnings("ignore")
     from experiments.ch_12_case3_sts_support import sts_boundary as sb
@@ -99,8 +99,8 @@ def _settle_one(variant: str, ops_path: str, zones: Dict[int, int], out: str) ->
     from experiments.ch_12_case3_sts_support.metrics_sts import request_metrics
     t0 = time.perf_counter()
     snap = _load(ops_path)
-    seed = _seed(snap, WINDOW)
-    rec = dict(variant=variant, window=WINDOW, noise_seed=seed)
+    seed = _seed(snap, window)
+    rec = dict(variant=variant, window=window, noise_seed=seed)
     try:
         var = prepare(snap, v2.apply(snap, variant, zones), noise_seed=seed)
         rec.update(var["loop_gain"], positions=list(var["coupler_positions"]))
@@ -121,11 +121,11 @@ def _settle_one(variant: str, ops_path: str, zones: Dict[int, int], out: str) ->
     return rec
 
 
-def request_tasks(cap_run: Path, variants: Sequence[str]) -> List[Dict[str, Any]]:
-    """Requests from the Layer A table of each variant at WINDOW."""
+def request_tasks(cap_run: Path, variants: Sequence[str], window: str = WINDOW) -> List[Dict[str, Any]]:
+    """Requests from the Layer A table of each variant at ``window``."""
     tasks = []
     for v in variants:
-        f = cap_run / "cap" / f"{v}__{WINDOW}.json"
+        f = cap_run / "cap" / f"{v}__{window}.json"
         d = json.loads(f.read_text("utf-8"))
         if d.get("status") != "done":
             continue
@@ -142,7 +142,7 @@ def request_tasks(cap_run: Path, variants: Sequence[str]) -> List[Dict[str, Any]
                 name = f"E2T{r['transformer']}{'+' if r['sign'] > 0 else '-'}"
             for taps in (("enabled", "held") if v in TAPS_HELD else ("enabled",)):
                 for frac in FRACTIONS:
-                    tasks.append(dict(variant=v, direction=name, kind=r["kind"], j=r["j"],
+                    tasks.append(dict(variant=v, window=window, direction=name, kind=r["kind"], j=r["j"],
                                       transformer=r["transformer"], sign=r["sign"], fraction=frac,
                                       taps=taps, layer_a=r["value"], layer_a_vec=vec,
                                       dq=[frac * x for x in vec],
@@ -182,7 +182,7 @@ def _request_one(task: Dict[str, Any], out: str) -> Dict[str, Any]:
     from experiments.ch_12_case3_sts_support import sts_boundary as sb
     from experiments.ch_12_case3_sts_support.metrics_sts import request_metrics
     snap = _load(str(Path(out) / "settled" / f"{task['variant']}.pkl"))
-    seed = _seed(snap, WINDOW)
+    seed = _seed(snap, task.get("window", WINDOW))
     try:
         res = sb.run_request(snap, np.asarray(task["dq"], float), horizon_s=HORIZON_S, noise_seed=seed,
                              freeze_taps=task["taps"] == "held")
@@ -211,14 +211,15 @@ def _request_one(task: Dict[str, Any], out: str) -> Dict[str, Any]:
     return rec
 
 
-def simulate(out: Path, cap_run: Path, ops_path: str, variants: Sequence[str], jobs: int) -> Dict[str, Any]:
+def simulate(out: Path, cap_run: Path, ops_path: str, variants: Sequence[str], jobs: int,
+             window: str = WINDOW) -> Dict[str, Any]:
     zones = {int(k): int(v) for k, v in json.loads((cap_run / "zones.json").read_text("utf-8")).items()}
     for sub in ("settle", "settled", "runs"):
         (out / sub).mkdir(parents=True, exist_ok=True)
     counts: Dict[str, Any] = {"settle": {}, "requests": {}}
     todo = [v for v in variants if not (out / "settle" / f"{v}.json").exists()]
     with ProcessPoolExecutor(max_workers=max(1, min(jobs, len(todo) or 1))) as ex:
-        futs = [ex.submit(_settle_one, v, ops_path, zones, str(out)) for v in todo]
+        futs = [ex.submit(_settle_one, v, window, ops_path, zones, str(out)) for v in todo]
         for fu in as_completed(futs):
             r = fu.result()
             k = r.get("outcome", r["status"])
@@ -227,7 +228,7 @@ def simulate(out: Path, cap_run: Path, ops_path: str, variants: Sequence[str], j
                   f"{r.get('kappa', float('nan')):.2f} {r['wall_s']:.0f} s {r.get('error', '')}", flush=True)
     settled = [v for v in variants
                if json.loads((out / "settle" / f"{v}.json").read_text("utf-8")).get("status") == "settled"]
-    tasks = [t for t in request_tasks(cap_run, settled) if not (out / "runs" / f"{_key(t)}.json").exists()]
+    tasks = [t for t in request_tasks(cap_run, settled, window) if not (out / "runs" / f"{_key(t)}.json").exists()]
     print(f"[requests] {len(tasks)} to run, {jobs} workers", flush=True)
     with ProcessPoolExecutor(max_workers=max(1, jobs)) as ex:
         futs = [ex.submit(_request_one, t, str(out)) for t in tasks]
@@ -245,7 +246,8 @@ def write_table(out: Path) -> Path:
     for f in sorted((out / "runs").glob("*.json")):
         d = json.loads(f.read_text("utf-8"))
         m = d["metrics"]
-        rows.append(dict(variant=d["variant"], taps=d["taps"], direction=d["direction"], kind=d["kind"],
+        rows.append(dict(variant=d["variant"], window=d.get("window", WINDOW), taps=d["taps"],
+                         direction=d["direction"], kind=d["kind"],
                          transformer=d["transformer"], sign=d["sign"], fraction=d["fraction"],
                          layer_a=d["layer_a"], requested=(sum(d["dq"]) if d["kind"] == "E1" else d["dq"][d["j"]]),
                          outcome=m.get("outcome"), realised_fraction=m.get("realised_fraction"),
@@ -269,6 +271,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--cap-run", type=Path, help="Layer A run (k3_swp2) with cap/ and zones.json")
     ap.add_argument("--jobs", type=int, default=1)
+    ap.add_argument("--window", default=WINDOW, help="W6 (default) or W2")
     ap.add_argument("--variants", default="", help="subset (development only)")
     ap.add_argument("--fractions", default="", help="subset, e.g. 0.9 (development only)")
     ap.add_argument("--dev-out", type=Path, default=None)
@@ -291,10 +294,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     if a.dev_out is None and a.variants:
         ap.error("--variants only with --dev-out")
     ops = json.loads((a.cap_run / "ops.json").read_text("utf-8"))
-    ops_path = ops[WINDOW]["path"]
+    ops_path = ops[a.window]["path"]
 
     def _go(out: Path):
-        counts = simulate(out, a.cap_run, ops_path, variants, a.jobs)
+        counts = simulate(out, a.cap_run, ops_path, variants, a.jobs, a.window)
         write_table(out)
         return counts
 
@@ -309,7 +312,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     with start_thesis_run(
             __file__, target=TARGET, feeds=FEEDS, config=snap["config"], paramset=_v.PARAMSET,
             parameters={
-                "sts": snap["sts_id"], "window": WINDOW, "layer": "B: OFO+ realisation of Layer A",
+                "sts": snap["sts_id"], "window": a.window, "layer": "B: OFO+ realisation of Layer A",
                 "layer_a_run": str(a.cap_run), "variants": list(variants), "taps_held": list(TAPS_HELD),
                 "fractions": list(FRACTIONS), "settle_s": SETTLE_S, "horizon_s": HORIZON_S,
                 "requests": "E1 +/- f x Layer A optimal change vector; E2 j+/- f x Layer A single "
@@ -320,8 +323,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                                   "at its envelope, a monitored bus at the band or a line/winding at "
                                   f"{BIND_LOAD_PCT} %, else objective; requests at f <= 1 are feasible "
                                   "(Layer A), so their shortfalls are the controller's",
-                "noise": "minimum, cfg seed + 1000 seed_k (W6)", "jobs": a.jobs, "host": socket.gethostname()},
-            time_series="1 captured anchor W6 (run 0004), profiles held (fixed boundary)",
+                "noise": f"minimum, cfg seed + 1000 seed_k ({a.window})", "jobs": a.jobs,
+                "host": socket.gethostname()},
+            time_series=f"1 captured anchor {a.window} (run 0004), profiles held (fixed boundary)",
             note=a.note, tag=a.tag, resume=a.run_dir) as run:
         counts = _go(run.root)
         run.describe_output("settle/", "<variant>.json: rebuild, loop-gain cap, 30-min zero request")

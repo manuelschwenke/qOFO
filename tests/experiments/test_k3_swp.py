@@ -42,6 +42,9 @@ def test_amplitudes():
     assert ks.amplitudes(0.5) == ("absolute_fallback", [5.0, 10.0, 25.0, 50.0])
     assert ks.amplitudes(20.0) == ("abs+joint", [15.0, 20.0, 25.0, 30.0])
     assert ks.amplitudes(25.0)[1] == [18.75, 25.0, 37.5]         # 1 x joint = 25 merged
+    big = ks.amplitudes(348.4)[1]                                 # one coupler, W6
+    assert big[0] == 25.0 and big[-3:] == [261.3, 348.4, 522.6] and len(big) == 7
+    assert max(b / a for a, b in zip(big, big[1:])) <= 2.0 + 1e-9
 
 
 def _fake_settles():

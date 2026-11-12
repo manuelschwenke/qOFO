@@ -109,12 +109,25 @@ def directions_for(positions: Sequence[int]) -> Dict[str, List[float]]:
     return d
 
 
+#: Largest ratio between consecutive amplitudes from ABS_MVAR up to the
+#: smallest joint fraction (gap fill, e.g. one coupler: joint edge 348 Mvar).
+MAX_STEP_RATIO = 2.0
+
+
 def amplitudes(joint: float) -> Tuple[str, List[float]]:
+    """``ABS_MVAR`` and ``JOINT_FRACTIONS`` x joint; where the smallest joint
+    fraction lies more than ``MAX_STEP_RATIO`` above the absolute amplitude,
+    geometric points fill the gap (CHANGED 2026-11-12 after the second
+    development check: cpl_1 at W6 jumped from 25 to 261 Mvar, the admissible
+    edge in between was unresolved; +282 requests over the design)."""
     if joint < MIN_EDGE_MVAR:
         return "absolute_fallback", list(ABS_FALLBACK_MVAR)
-    etas = sorted({round(float(a), 3) for a in ABS_MVAR}
-                  | {round(f * joint, 3) for f in JOINT_FRACTIONS})
-    return "abs+joint", etas
+    etas = {round(float(a), 3) for a in ABS_MVAR} | {round(f * joint, 3) for f in JOINT_FRACTIONS}
+    lo, hi = max(ABS_MVAR), min(JOINT_FRACTIONS) * joint
+    if hi > MAX_STEP_RATIO * lo:
+        k = int(np.ceil(np.log(hi / lo) / np.log(MAX_STEP_RATIO))) - 1
+        etas |= {round(lo * (hi / lo) ** ((i + 1) / (k + 1)), 3) for i in range(k)}
+    return "abs+joint", sorted(etas)
 
 
 def settle_tasks(ops: Dict[str, Dict[str, Any]], variants: Sequence[str],
@@ -487,6 +500,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 "directions": "common +/-, single +/- per kept coupler, pair 1/2 "
                               "(named by reference coupler position)",
                 "abs_mvar": list(ABS_MVAR), "joint_fractions": list(JOINT_FRACTIONS),
+                "max_step_ratio": MAX_STEP_RATIO,
                 "amplitude_basis": "joint edge at the settled variant OP (k3_cap.joint_edge); "
                                    "declared edge recorded, not requested",
                 "abs_fallback_mvar": list(ABS_FALLBACK_MVAR), "min_edge_mvar": MIN_EDGE_MVAR,

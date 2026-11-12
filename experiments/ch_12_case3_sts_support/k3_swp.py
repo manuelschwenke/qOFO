@@ -20,9 +20,17 @@ Two phases in one thesis run (resumable by the same call):
 2. **Battery** -- per settled (variant, OP): the zero request plus every
    direction of :func:`directions_for` at the amplitudes of :func:`amplitudes`:
    ``ABS_MVAR`` (common to all variants: cost at a matched request) and
-   ``DECL_FRACTIONS`` x the edge declared at the settled state (declared
-   reliability, and saturation for the delivered edge).  Taps enabled for every
-   variant; repeated with the taps held for ``sts_variants.TAPS_FROZEN_SET``.
+   ``JOINT_FRACTIONS`` x the joint edge of the settled state (the LP on the
+   variant controller's own model, ``k3_cap.joint_edge``), which brackets the
+   delivered edge (K3-CAP 0005: transition near 1 x joint).  The declared edge
+   is recorded for the reliability ratio, not requested.  Taps enabled for
+   every variant; repeated with the taps held for ``sts_variants.TAPS_FROZEN_SET``.
+
+   CHANGED 2026-11-12 after the development check ``_dev/2026-11-12_swp_dev1``:
+   the first grid used 1x and 2x the DECLARED edge; 2x declared reached up to
+   434 Mvar (single-interface directions, whose declared edge bounds one
+   interface only), 3-8 x the delivered amount, and ended not settled with
+   25-39 tap operations, so it measured no edge.
 
 One noise realisation per OP, shared by all variants and both phases (seed
 rule of K3-CAP: cfg seed + 1000 seed_k).  OPs W4, W5, W6 (author 2026-11-12).
@@ -64,12 +72,12 @@ from experiments.ch_12_case3_sts_support.k3_cap import (ADMISSIBLE, MIN_EDGE_MVA
 TARGET = "ch:case_sts:sweep"
 FEEDS = ["fig:case_sts:map", "tab:case_sts:sweep"]
 WINDOWS = ("W4", "W5", "W6")
-#: Common absolute amplitudes [Mvar per unit of ||r||_inf].
-ABS_MVAR = (10.0, 25.0)
-#: Fractions of the edge declared at the settled variant OP.
-DECL_FRACTIONS = (1.0, 2.0)
-#: Grid where the declared edge is below MIN_EDGE_MVAR (nothing declared).
-ABS_FALLBACK_MVAR = (10.0, 25.0, 50.0, 75.0)
+#: Common absolute amplitude [Mvar per unit of ||r||_inf].
+ABS_MVAR = (25.0,)
+#: Fractions of the joint edge at the settled variant OP.
+JOINT_FRACTIONS = (0.75, 1.0, 1.5)
+#: Grid where the joint edge is below MIN_EDGE_MVAR (no IBG capability).
+ABS_FALLBACK_MVAR = (5.0, 10.0, 25.0, 50.0)
 SETTLE_S = 1800.0
 HORIZON_S = 1800.0
 
@@ -101,12 +109,12 @@ def directions_for(positions: Sequence[int]) -> Dict[str, List[float]]:
     return d
 
 
-def amplitudes(edge: float) -> Tuple[str, List[float]]:
-    if edge < MIN_EDGE_MVAR:
+def amplitudes(joint: float) -> Tuple[str, List[float]]:
+    if joint < MIN_EDGE_MVAR:
         return "absolute_fallback", list(ABS_FALLBACK_MVAR)
     etas = sorted({round(float(a), 3) for a in ABS_MVAR}
-                  | {round(f * edge, 3) for f in DECL_FRACTIONS})
-    return "abs+declared", etas
+                  | {round(f * joint, 3) for f in JOINT_FRACTIONS})
+    return "abs+joint", etas
 
 
 def settle_tasks(ops: Dict[str, Dict[str, Any]], variants: Sequence[str],
@@ -140,12 +148,13 @@ def battery_tasks(settles: List[Dict[str, Any]], *, directions: Optional[Sequenc
                 if directions and name not in directions:
                     continue
                 edge = declared_edge(np.asarray(r), s["cair_dmin"], s["cair_dmax"])
-                grid, etas = amplitudes(edge)
+                joint = joint_edge(np.asarray(r), s["cair_ingredients"])
+                grid, etas = amplitudes(joint)
                 for eta in etas:
-                    if amps and not _amp_selected(eta, edge, amps):
+                    if amps and not _amp_selected(eta, joint, amps):
                         continue
                     out.append(dict(base, direction=name, r=list(r), eta=float(eta), grid=grid,
-                                    edge=edge))
+                                    edge=edge, joint_edge=joint))
     return out
 
 
@@ -212,7 +221,8 @@ def _settle_one(task: Dict[str, Any], out_dir: str) -> Dict[str, Any]:
     rec = dict(task, noise_seed=seed, positions=list(sv.coupler_positions(task["variant"])))
     try:
         var = sv.prepare(snap, task["variant"], noise_seed=seed)
-        rec["weights"] = sv.weights_signature(var["controller"])
+        rec.update(var["loop_gain"])
+        rec["weights"] = sv.weights_signature(var["controller"], kappa=var["loop_gain"]["kappa"])
         rec["initial"] = _last_state(var["net"], var["hv"])
         settled, res = sv.settle(var, noise_seed=seed, horizon_s=SETTLE_S)
         m = request_metrics(res)
@@ -315,7 +325,10 @@ def tables(out: Path) -> Dict[str, List[Dict[str, Any]]]:
         m = s.get("settle_metrics") or {}
         s_rows.append(dict(variant=s["variant"], group=s["group"], op=s["op"],
                            status=s["status"], outcome=s.get("outcome"),
-                           error=s.get("error"), e_q_end=m.get("e_q_end"),
+                           error=s.get("error"), kappa=s.get("kappa"),
+                           lambda_ibg_unscaled=s.get("lambda_ibg_unscaled"),
+                           lambda_ibg=s.get("lambda_ibg"), lambda_all=s.get("lambda_all"),
+                           e_q_end=m.get("e_q_end"),
                            tap_ops=m.get("tap_ops"), v_margin_min=m.get("v_margin_min"),
                            v_min=s.get("v_min"), v_max=s.get("v_max"),
                            line_loading_max=s.get("line_loading_max"),
@@ -464,13 +477,18 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 "route": "A: STS edited on the captured OP, isolated at the reference "
                          "boundary phasors, controller rebuilt as runner step 7 (weights "
                          "unchanged, local model at the variant OP), 30-min zero request",
+                "loop_gain_rule": (f"if lambda_max over the IBG columns > {sv.lambda_cap():.4g} "
+                                   "(design_lambda_max_B_sts), all STS g_w x kappa = "
+                                   "lambda/cap (author 2026-11-12)"),
                 "variants": {n: dict(group=v["group"], label=v["label"],
                                      edits=[[e, kw] for e, kw in v["edits"]])
                              for n, v in sv.VARIANTS.items()},
                 "taps_frozen_set": list(sv.TAPS_FROZEN_SET),
                 "directions": "common +/-, single +/- per kept coupler, pair 1/2 "
                               "(named by reference coupler position)",
-                "abs_mvar": list(ABS_MVAR), "declared_fractions": list(DECL_FRACTIONS),
+                "abs_mvar": list(ABS_MVAR), "joint_fractions": list(JOINT_FRACTIONS),
+                "amplitude_basis": "joint edge at the settled variant OP (k3_cap.joint_edge); "
+                                   "declared edge recorded, not requested",
                 "abs_fallback_mvar": list(ABS_FALLBACK_MVAR), "min_edge_mvar": MIN_EDGE_MVAR,
                 "settle_s": SETTLE_S, "horizon_s": HORIZON_S,
                 "noise": (f"{cfg.measurement_noise.profile}, one seed per OP shared by all "

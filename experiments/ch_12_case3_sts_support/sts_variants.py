@@ -22,6 +22,12 @@ and on its HV metadata.  Then, per (variant, OP):
    ``JacobianSensitivities``) linearised at that operating point, and
    initialises it from a noisy measurement.  The runtime model policy is the
    runner's: built once (the STS has no banks, so nothing updates it).
+   Loop-gain rule (author 2026-11-12, after the development check): if the
+   rebuilt controller's lambda_max over its IBG columns exceeds the STS
+   layer's design ceiling (paramset ``design_lambda_max_B_sts``, 1.40), all
+   its g_w are multiplied by one kappa >= 1 (:func:`cap_loop_gain`).  With
+   the weights as tuned, 2- and 1-coupler variants reach lambda 1.5-9.6 and
+   limit-cycle (cpl_02 at W6: period 2 with the taps held).
 3. :func:`settle` holds the variant's interface flows for 30 min (a zero
    request).  The final plant and controller are the variant's OP, from which
    the K3-SWP battery starts.
@@ -643,13 +649,14 @@ def build_sts_controller(net_iso, net_full, hv, cfg, template, *, noise_seed: in
     return ctrl
 
 
-def weights_signature(ctrl) -> Dict[str, Any]:
-    """Weights per actuator / constraint class (must equal the reference's)."""
+def weights_signature(ctrl, kappa: float = 1.0) -> Dict[str, Any]:
+    """Weights per actuator / constraint class (must equal the reference's);
+    ``g_w`` divided by the loop-gain factor ``kappa`` of :func:`cap_loop_gain`."""
     c, p = ctrl.config, ctrl.params
     n_der, n_t = len(c.der_indices), len(c.interface_trafo_indices)
     n_v = len(c.voltage_bus_indices)
-    gw, gz = np.asarray(p.g_w, float), np.asarray(p.g_z, float)
-    uniq = lambda x: sorted(set(np.round(np.asarray(x, float), 12).tolist()))  # noqa: E731
+    gw, gz = np.asarray(p.g_w, float) / float(kappa), np.asarray(p.g_z, float)
+    uniq = lambda x: sorted(set(np.round(np.asarray(x, float), 9).tolist()))  # noqa: E731
     return dict(g_w_der=uniq(gw[:n_der]), g_w_oltc=uniq(gw[n_der:n_der + n_t]),
                 g_z_iface=uniq(gz[:n_t]), g_z_v=uniq(gz[n_t:n_t + n_v]),
                 g_z_i=uniq(gz[n_t + n_v:]), g_q=float(c.g_q), g_v=float(c.g_v),
@@ -658,13 +665,73 @@ def weights_signature(ctrl) -> Dict[str, Any]:
                 int_max_step=int(p.int_max_step), alpha=float(p.alpha))
 
 
+def loop_gain(ctrl) -> Dict[str, float]:
+    """lambda_max of the controller's weighted-objective curvature (stable iff
+    < 2): over all columns (the runner's diagnostic ``_controller_lambda_max``)
+    and over the IBG columns only.  Weights are not retuned per variant, so a
+    variant can push it above 2 (diagnostic for not-settled outcomes)."""
+    from controller.gw_precondition import curvature_spectrum
+    out = dict(lambda_all=float("nan"), lambda_ibg=float("nan"))
+    try:
+        vci = ctrl.objective_curvature_inputs()
+        if vci is None:
+            return out
+        hv, gv = vci
+        gw, _ = ctrl._get_per_variable_weights()
+        if gw is None:
+            gw = np.broadcast_to(np.asarray(ctrl.params.g_w, float), (hv.shape[1],))
+        gw = np.asarray(gw, float)
+        n = len(ctrl.config.der_indices)
+        out["lambda_all"] = float(curvature_spectrum(hv, gv, gw).lambda_max)
+        out["lambda_ibg"] = float(curvature_spectrum(hv[:, :n], gv, gw[:n]).lambda_max)
+    except Exception:                    # diagnostic only
+        pass
+    return out
+
+
 # =============================================================================
 #  Variant OP: prepare + settle
 # =============================================================================
 
-def prepare(snapshot: Dict[str, Any], name: str, *, noise_seed: int) -> Dict[str, Any]:
+def lambda_cap() -> float:
+    """The STS layer's design ceiling of the loop gain: the paramset's
+    ``design_lambda_max_B_sts`` (1.40 for v5), also the target of CEN's STS
+    block (``ch_11_case2_multisystem.variants.selected_lambda_max_sts``)."""
+    from experiments.ch_11_case2_multisystem import variants as _cv
+    return float(_cv.selected_lambda_max_sts())
+
+
+def cap_loop_gain(ctrl, cap: float) -> Dict[str, float]:
+    """Loop-gain rule of K3-SWP (author 2026-11-12, "Cap at 1.40"): if the
+    controller's lambda_max over its IBG columns exceeds ``cap``, every STS
+    weight g_w (IBGs and taps) is multiplied by one kappa = lambda/cap >= 1,
+    which brings it to ``cap``; below the cap nothing changes.  Applied at
+    construction, on the variant's own model, like the runner's
+    preconditioning (``apply_preconditioned_g_w``).  The selected weights
+    are not re-selected; only a loop that would not contract is slowed."""
+    before = loop_gain(ctrl)
+    lam = before["lambda_ibg"]
+    kappa = 1.0
+    if np.isfinite(lam) and lam > cap:
+        kappa = lam / cap
+        gw, _ = ctrl._get_per_variable_weights()
+        if gw is None:
+            gw = np.broadcast_to(np.asarray(ctrl.params.g_w, float), (ctrl.n_controls,))
+        ctrl.apply_preconditioned_g_w(np.asarray(gw, float) * kappa)
+    after = loop_gain(ctrl)
+    if kappa > 1.0 and not abs(after["lambda_ibg"] - cap) < 1e-6 * cap:
+        raise RuntimeError(f"loop-gain cap: lambda {after['lambda_ibg']} != {cap} after kappa")
+    return dict(kappa=kappa, lambda_cap=cap, lambda_ibg_unscaled=before["lambda_ibg"],
+                lambda_all_unscaled=before["lambda_all"], lambda_ibg=after["lambda_ibg"],
+                lambda_all=after["lambda_all"])
+
+
+def prepare(snapshot: Dict[str, Any], name: str, *, noise_seed: int,
+            cap: Optional[float] = None) -> Dict[str, Any]:
     """Isolated variant snapshot (pre-settle): edited STS at the reference
-    boundary phasors, one power flow, rebuilt controller."""
+    boundary phasors, one power flow, rebuilt controller, loop-gain cap
+    (:func:`cap_loop_gain` at :func:`lambda_cap` unless ``cap`` is given;
+    ``cap=inf`` switches it off)."""
     from experiments.ch_12_case3_sts_support import sts_boundary as sb
     cfg = snapshot["config"]
     net_full, hv = apply_edits(snapshot, name)
@@ -672,9 +739,10 @@ def prepare(snapshot: Dict[str, Any], name: str, *, noise_seed: int) -> Dict[str
     sb.make_plant(net_iso, cfg).advance()
     ctrl = build_sts_controller(net_iso, net_full, hv, cfg, snapshot["controller"],
                                 noise_seed=noise_seed)
+    gain = cap_loop_gain(ctrl, lambda_cap() if cap is None else float(cap))
     return dict(sts_id=snapshot["sts_id"], step=int(snapshot["step"]),
                 time_s=float(snapshot["time_s"]), config=cfg, hv=hv, net=net_iso,
-                controller=ctrl, isolated=True, variant=name,
+                controller=ctrl, isolated=True, variant=name, loop_gain=gain,
                 coupler_positions=coupler_positions(name),
                 q_set_coupled_mvar=snapshot.get("q_set_coupled_mvar"))
 
@@ -726,7 +794,7 @@ def identity_check(snapshot: Dict[str, Any], *, noise_seed: int) -> Dict[str, An
     built from the captured full net (``build_dso_local_net`` as the runner)."""
     from sensitivity.jacobian import JacobianSensitivities
     from sensitivity.network_reduction import build_dso_local_net
-    ref = prepare(snapshot, "ref", noise_seed=noise_seed)
+    ref = prepare(snapshot, "ref", noise_seed=noise_seed, cap=float("inf"))
     new, old = ref["controller"], snapshot["controller"]
     problems = []
     for f in dataclasses.fields(old.config):

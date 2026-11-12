@@ -39,19 +39,23 @@ def test_directions():
 
 
 def test_amplitudes():
-    assert ks.amplitudes(0.5) == ("absolute_fallback", [10.0, 25.0, 50.0, 75.0])
-    assert ks.amplitudes(20.0) == ("abs+declared", [10.0, 20.0, 25.0, 40.0])
-    assert ks.amplitudes(12.5)[1] == [10.0, 12.5, 25.0]          # 2 x edge = 25 merged
+    assert ks.amplitudes(0.5) == ("absolute_fallback", [5.0, 10.0, 25.0, 50.0])
+    assert ks.amplitudes(20.0) == ("abs+joint", [15.0, 20.0, 25.0, 30.0])
+    assert ks.amplitudes(25.0)[1] == [18.75, 25.0, 37.5]         # 1 x joint = 25 merged
 
 
 def _fake_settles():
     out = []
     for n in sv.VARIANTS:
         pos = list(sv.coupler_positions(n))
+        k = len(pos)
+        # two IBGs per interface, S = identity blocks: joint edge 30 in every direction
+        S = np.kron(np.eye(k), np.ones((1, 2))) * 0.5
+        ing = dict(S=S.tolist(), q0=[0.0] * 2 * k, qmin=[-60.0] * 2 * k, qmax=[60.0] * 2 * k)
         for w in ks.WINDOWS:
             out.append(dict(status="settled", variant=n, group=sv.VARIANTS[n]["group"], op=w,
-                            seed_k=1, positions=pos, cair_dmin=[-30.0] * len(pos),
-                            cair_dmax=[30.0] * len(pos)))
+                            seed_k=1, positions=pos, cair_dmin=[-60.0] * k,
+                            cair_dmax=[60.0] * k, cair_ingredients=ing))
     return out
 
 
@@ -59,6 +63,11 @@ def test_task_counts():
     tasks = ks.battery_tasks(_fake_settles())
     keys = {ks._bkey(t) for t in tasks}
     assert len(keys) == len(tasks)
+    t1 = next(t for t in tasks if t["variant"] == "ref" and t["direction"] == "common+")
+    assert t1["joint_edge"] == pytest.approx(60.0) and t1["edge"] == pytest.approx(60.0)
+    assert sorted(t["eta"] for t in tasks if t["variant"] == "ref" and t["op"] == "W6"
+                  and t["taps"] == "enabled" and t["direction"] == "common+") == [25.0, 45.0,
+                                                                                  60.0, 90.0]
     n3 = sum(1 for n in sv.VARIANTS if len(sv.coupler_positions(n)) == 3)
     n2 = sum(1 for n in sv.VARIANTS if len(sv.coupler_positions(n)) == 2)
     n1 = sum(1 for n in sv.VARIANTS if len(sv.coupler_positions(n)) == 1)
@@ -103,12 +112,19 @@ def test_variant_controller_dimensions():
     from experiments.ch_12_case3_sts_support import sts_boundary as sb
     snap = sb.load_op(OPS / "W5_DSO_2.pkl")
     seed = int(snap["config"].measurement_noise.seed)
-    ref = sv.weights_signature(sv.prepare(snap, "ref", noise_seed=seed)["controller"])
-    for name, n_if, n_line in (("cpl_02", 2, 11), ("radial_b", 3, 9)):
+    ref_ctrl = sv.prepare(snap, "ref", noise_seed=seed)["controller"]
+    ref = sv.weights_signature(ref_ctrl)
+    lg = sv.loop_gain(ref_ctrl)
+    assert np.isfinite(lg["lambda_all"]) and np.isfinite(lg["lambda_ibg"])
+    assert sv.prepare(snap, "ref", noise_seed=seed)["loop_gain"]["kappa"] == 1.0
+    for name, n_if, n_line, capped in (("cpl_02", 2, 11, True), ("radial_b", 3, 9, False)):
         v = sv.prepare(snap, name, noise_seed=seed)
         c = v["controller"].config
+        g = v["loop_gain"]
         assert len(c.interface_trafo_indices) == n_if and len(c.current_line_indices) == n_line
-        assert sv.weights_signature(v["controller"]) == ref
+        assert (g["kappa"] > 1.0) == capped
+        assert g["lambda_ibg"] <= sv.lambda_cap() * (1 + 1e-9)
+        assert sv.weights_signature(v["controller"], kappa=g["kappa"]) == ref
     q = sv.prepare(snap, "Q0.5", noise_seed=seed)["controller"].actuator_bounds
     r = sv.prepare(snap, "ref", noise_seed=seed)["controller"].actuator_bounds
     p = np.full(len(r.der_indices), 50.0)

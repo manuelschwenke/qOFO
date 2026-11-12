@@ -1,0 +1,115 @@
+"""K3-SWP design (no request simulated): variant registry, guard, directions,
+amplitudes, task counts; with the captured OPs present also the guard on a real
+snapshot, the placements and the identity of the rebuilt reference controller."""
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from experiments.ch_12_case3_sts_support import k3_swp as ks
+from experiments.ch_12_case3_sts_support import sts_variants as sv
+
+OPS = Path(__file__).resolve().parents[2] / "results" / "ch_12_case3_sts_support" / \
+    "0004_2026-11-11_165227_k3_ops_v5rb"
+
+
+def test_registry_shape():
+    groups = {}
+    for n, v in sv.VARIANTS.items():
+        groups.setdefault(v["group"], []).append(n)
+        for edit, _ in v["edits"]:
+            assert edit in sv.EDITS and edit in sv.EDIT_FIELDS
+    assert groups["reference"] == ["ref"]
+    counts = {g: len(n) for g, n in groups.items()}
+    assert counts == dict(reference=1, impedance=3, location=3, meshing=4, couplers=8,
+                          transformer=2, capacity=4, technology=4, int_imp_loc=4, int_imp_q=4)
+    assert sv.TAPS_FROZEN_SET == ("ref",) + tuple(groups["couplers"])
+    assert sv.allowed_fields("Z2_near") == sv.EDIT_FIELDS["line_rx"] | sv.EDIT_FIELDS["ibg_bus"]
+    assert sv.coupler_positions("cpl_02") == (0, 2) and sv.coupler_positions("Z2") == (0, 1, 2)
+
+
+def test_directions():
+    d3 = ks.directions_for((0, 1, 2))
+    assert len(d3) == 10 and d3["pair12"] == [0.0, 1.0, -1.0] and d3["pair21"] == [0.0, -1.0, 1.0]
+    d2 = ks.directions_for((0, 2))
+    assert sorted(d2) == sorted(["common+", "common-", "single0+", "single0-", "single2+",
+                                 "single2-", "pair02", "pair20"])
+    assert d2["single2+"] == [0.0, 1.0]
+    assert ks.directions_for((1,)) == {"common+": [1.0], "common-": [-1.0]}
+
+
+def test_amplitudes():
+    assert ks.amplitudes(0.5) == ("absolute_fallback", [10.0, 25.0, 50.0, 75.0])
+    assert ks.amplitudes(20.0) == ("abs+declared", [10.0, 20.0, 25.0, 40.0])
+    assert ks.amplitudes(12.5)[1] == [10.0, 12.5, 25.0]          # 2 x edge = 25 merged
+
+
+def _fake_settles():
+    out = []
+    for n in sv.VARIANTS:
+        pos = list(sv.coupler_positions(n))
+        for w in ks.WINDOWS:
+            out.append(dict(status="settled", variant=n, group=sv.VARIANTS[n]["group"], op=w,
+                            seed_k=1, positions=pos, cair_dmin=[-30.0] * len(pos),
+                            cair_dmax=[30.0] * len(pos)))
+    return out
+
+
+def test_task_counts():
+    tasks = ks.battery_tasks(_fake_settles())
+    keys = {ks._bkey(t) for t in tasks}
+    assert len(keys) == len(tasks)
+    n3 = sum(1 for n in sv.VARIANTS if len(sv.coupler_positions(n)) == 3)
+    n2 = sum(1 for n in sv.VARIANTS if len(sv.coupler_positions(n)) == 2)
+    n1 = sum(1 for n in sv.VARIANTS if len(sv.coupler_positions(n)) == 1)
+    assert (n3, n2, n1) == (29, 4, 4)
+    per = {3: 1 + 10 * 4, 2: 1 + 8 * 4, 1: 1 + 2 * 4}
+    enabled = 3 * (n3 * per[3] + n2 * per[2] + n1 * per[1])
+    frozen = 3 * (per[3] + n2 * per[2] + n1 * per[1])
+    assert len(tasks) == enabled + frozen == 4071 + 627
+    assert len(ks.settle_tasks({w: dict(path="x") for w in ks.WINDOWS}, list(sv.VARIANTS),
+                               ks.WINDOWS)) == 111
+
+
+def test_failed_settle_gets_no_battery():
+    s = _fake_settles()[:1]
+    s[0]["status"] = "prepare_failed"
+    assert ks.battery_tasks(s) == []
+
+
+needs_ops = pytest.mark.skipif(not (OPS / "W6_DSO_2.pkl").exists(), reason="OP pickles absent")
+
+
+@needs_ops
+def test_guard_placements_identity():
+    from experiments.ch_12_case3_sts_support import sts_boundary as sb
+    snap = sb.load_op(OPS / "W6_DSO_2.pkl")
+    rep = sv.assert_controlled(snap)
+    assert rep["ref"] == [] and rep["Q0.5"] == ["sgen.op_diagram"]
+    net, hv = snap["net"], snap["hv"]
+    disp = sv.placement(net, hv, "dispersed")
+    assert sorted(disp.values()) == sorted(int(b) for b in hv.bus_indices)
+    assert set(sv.placement(net, hv, "near").values()) == set(int(b) for b in
+                                                              hv.coupling_hv_bus_indices)
+    assert set(sv.placement(net, hv, "remote").values()) == {67, 68, 69}
+    seed = int(snap["config"].measurement_noise.seed)
+    ic = sv.identity_check(snap, noise_seed=seed)
+    assert ic["problems"] == []
+    assert ic["rel_h_isolated_vs_full_build"] < 1e-8
+
+
+@needs_ops
+def test_variant_controller_dimensions():
+    from experiments.ch_12_case3_sts_support import sts_boundary as sb
+    snap = sb.load_op(OPS / "W5_DSO_2.pkl")
+    seed = int(snap["config"].measurement_noise.seed)
+    ref = sv.weights_signature(sv.prepare(snap, "ref", noise_seed=seed)["controller"])
+    for name, n_if, n_line in (("cpl_02", 2, 11), ("radial_b", 3, 9)):
+        v = sv.prepare(snap, name, noise_seed=seed)
+        c = v["controller"].config
+        assert len(c.interface_trafo_indices) == n_if and len(c.current_line_indices) == n_line
+        assert sv.weights_signature(v["controller"]) == ref
+    q = sv.prepare(snap, "Q0.5", noise_seed=seed)["controller"].actuator_bounds
+    r = sv.prepare(snap, "ref", noise_seed=seed)["controller"].actuator_bounds
+    p = np.full(len(r.der_indices), 50.0)
+    np.testing.assert_allclose(q.compute_der_q_bounds(p)[1], 0.5 * r.compute_der_q_bounds(p)[1])

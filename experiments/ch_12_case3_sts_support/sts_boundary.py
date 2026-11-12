@@ -204,7 +204,12 @@ def isolate(snapshot: Dict[str, Any]) -> pp.pandapowerNet:
     the elements that survive.  (Taking the rest of the network out of service
     instead does not converge: the dead transmission islands stay in the
     power-flow matrix under the runner's PF options.)
+
+    A snapshot marked ``isolated`` (a K3-SWP variant OP, ``sts_variants.py``)
+    already holds the isolated net with its sources; a copy is returned.
     """
+    if snapshot.get("isolated"):
+        return copy.deepcopy(snapshot["net"])
     src = snapshot["net"]
     buses = sts_buses(src, snapshot["hv"])
     keep = sorted(set(buses["inner"]) | set(buses["primary"]))
@@ -324,6 +329,7 @@ def run_request(snapshot: Dict[str, Any], dq_mvar: Sequence[float], *,
                 horizon_s: float = 1800.0, noise_seed: Optional[int] = None,
                 freeze_taps: bool = False, boundary_shift_pu: Sequence[float] = (),
                 gamma_oltc_q: Optional[float] = None,
+                keep_state: bool = False,
                 verbose: bool = False) -> Dict[str, Any]:
     """One independent request test from the captured state.
 
@@ -338,6 +344,8 @@ def run_request(snapshot: Dict[str, Any], dq_mvar: Sequence[float], *,
     ch:timescales).  The controller reads it at every step, so replacing the
     config of this request's controller copy is enough (K3 counterfactual,
     author 2026-11-11: "you can test for = 1").
+    ``keep_state`` (K3-SWP settle step) adds ``state = {net, controller}``, the
+    plant and controller objects at the end of the horizon, to the result.
     """
     t0 = time.perf_counter()
     cfg: MultiTSOConfig = snapshot["config"]
@@ -415,14 +423,18 @@ def run_request(snapshot: Dict[str, Any], dq_mvar: Sequence[float], *,
             print(f"  [{snapshot['sts_id']}] t+{k * cfg.dt_s:5.0f} s  e_Q {e:7.2f} Mvar  "
                   f"taps {rows[-1]['taps']}")
     c = ctrl.config
-    return dict(sts_id=snapshot["sts_id"], step0=step0, dq_mvar=dq.tolist(),
-                dt_s=float(cfg.dt_s), tso_period_s=float(cfg.tso_period_s),
-                v_set=np.asarray(c.v_setpoints_pu, dtype=float).tolist(),
-                v_band=(float(c.v_min_pu), float(c.v_max_pu)),
-                q_base=q_base.tolist(), q_set=q_set.tolist(), rows=rows, caps=caps,
-                freeze_taps=bool(freeze_taps), boundary_shift_pu=list(boundary_shift_pu),
-                gamma_oltc_q=float(c.gamma_oltc_q),
-                pf_fail=pf_fail, wall_s=time.perf_counter() - t0)
+    out = dict(sts_id=snapshot["sts_id"], step0=step0, dq_mvar=dq.tolist(),
+               dt_s=float(cfg.dt_s), tso_period_s=float(cfg.tso_period_s),
+               v_set=np.asarray(c.v_setpoints_pu, dtype=float).tolist(),
+               v_band=(float(c.v_min_pu), float(c.v_max_pu)),
+               q_base=q_base.tolist(), q_set=q_set.tolist(), rows=rows, caps=caps,
+               freeze_taps=bool(freeze_taps), boundary_shift_pu=list(boundary_shift_pu),
+               gamma_oltc_q=float(c.gamma_oltc_q),
+               pf_fail=pf_fail, wall_s=time.perf_counter() - t0)
+    if keep_state:
+        out["state"] = dict(net=net, controller=ctrl, step=int(rows[-1]["step"]),
+                            time_s=float(rows[-1]["time_s"]))
+    return out
 
 
 def e_q(result: Dict[str, Any], at_s: float) -> float:

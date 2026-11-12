@@ -242,7 +242,8 @@ def starts(net, sets: Sets, env: Dict[int, tuple], g: orc.Grid, seed: int = 0):
 
 def solve(net, sets: Sets, env: Dict[int, tuple], cost: Sequence[float],
           hold: Optional[Dict[int, float]] = None, grid: Optional[orc.Grid] = None,
-          start_points=None, ipopt_options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+          start_points=None, ipopt_options: Optional[Dict[str, Any]] = None,
+          total: Optional[float] = None, v_target: Optional[Dict[int, float]] = None) -> Dict[str, Any]:
     """One OPF, minimise sum_j cost_j * Q_j (interface import, Mvar) with the
     interfaces in ``hold`` (position -> Mvar) held: Ipopt from every start,
     each optimum checked by the acceptance power flow; the best accepted
@@ -258,7 +259,7 @@ def solve(net, sets: Sets, env: Dict[int, tuple], cost: Sequence[float],
     for name, v0, q0 in sp:
         m = orc.build(net, g, ibg_bounds=env, v_buses=sets.v_buses, band=sets.band, lines=sets.lines,
                       trafos=sets.trafos, cost=cost, hold=hold, hold_tol_mvar=HOLD_TOL_MVAR,
-                      v_init=v0, q_init=q0)
+                      v_init=v0, q_init=q0, total=total, v_target=v_target)
         try:
             info = orc.solve_ipopt(m, ipopt_options)
         except Exception as exc:  # noqa: BLE001
@@ -347,6 +348,64 @@ def capability(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
                 p_base=sets.p_base.tolist(), band=list(sets.band), positions=positions,
                 envelope={int(k): list(v) for k, v in env.items()},
                 n_ibg_active=int(sum(1 for lo, hi in env.values() if hi - lo > 1e-6)),
+                starts=[n for n, _, _ in sp], rows=rows)
+
+
+#: E4 amounts (design D-a, recommendation, not yet confirmed by the author)
+E4_SINGLE_MVAR = 25.0
+E4_TOTAL_MVAR = 50.0
+
+
+def e4(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
+       ref_trafos: Optional[Sequence[int]] = None) -> Dict[str, Any]:
+    """E4: the smallest voltage displacement of the monitored buses from the
+    zero-request state that a fixed interface change needs -- +/-E4_TOTAL_MVAR
+    in total (split free) and +/-E4_SINGLE_MVAR at one transformer (others
+    held).  Value: RMS over the monitored buses of |V| - |V0| (1e-3 pu) and the
+    largest single displacement; n/a if the change is not reachable."""
+    net, sets, repro = layer_a_net(snapshot)
+    env = envelope(net, sets)
+    g = orc.grid_from_net(net, sets.ibg)
+    chk = orc.check_model(net, g, sets.trafos, sets.lines)
+    if chk["balance_mva"] > MODEL_TOL_MVA or chk["iface_q_mvar"] > MODEL_TOL_MVA:
+        raise RuntimeError(f"{label}: OPF model does not reproduce the base power flow: {chk}")
+    ref_t = list(ref_trafos) if ref_trafos is not None else list(sets.trafos)
+    positions = [ref_t.index(t) for t in sets.trafos]
+    v0 = {int(g.lk[int(b)]): float(net.res_bus.at[b, "vm_pu"]) for b in sets.v_buses}
+    sp = starts(net, sets, env, g)
+    n_t = len(sets.trafos)
+    probs = [dict(j=None, sign=sg, total=float(sets.q_base.sum()) + sg * E4_TOTAL_MVAR, hold=None)
+             for sg in (+1, -1)]
+    for j in range(n_t):
+        for sg in (+1, -1):
+            h = {k: float(sets.q_base[k]) for k in range(n_t)}
+            h[j] += sg * E4_SINGLE_MVAR
+            probs.append(dict(j=j, sign=sg, total=None, hold=h))
+    rows = []
+    for pb in probs:
+        r = solve(net, sets, env, [0.0] * n_t, hold=pb["hold"], grid=g, start_points=sp,
+                  total=pb["total"], v_target=v0)
+        ok = bool(r.get("converged"))
+        rms = dmax = None
+        if ok:
+            dv = np.array([r["vm"][int(b)] - v0[int(g.lk[int(b)])] for b in sets.v_buses])
+            rms, dmax = float(np.sqrt(np.mean(dv ** 2))) * 1e3, float(np.max(np.abs(dv))) * 1e3
+        vals = [t["obj"] for t in r["starts"] if t.get("accepted")]
+        row = dict(label=label, kind="E4", sign=pb["sign"], j=pb["j"],
+                   transformer=(None if pb["j"] is None else positions[pb["j"]] + 1),
+                   amount=(E4_TOTAL_MVAR if pb["j"] is None else E4_SINGLE_MVAR) * pb["sign"],
+                   rms_e3pu=rms, max_e3pu=dmax, n_starts=len(r["starts"]), n_accepted=len(vals),
+                   spread_obj=(float(max(vals) - min(vals)) if vals else None),
+                   binding=r.get("binding"), reason=r.get("reason", ""),
+                   dq=(np.asarray(r["q_iface"]) - sets.q_base).tolist() if ok else None,
+                   q_ibg=r.get("q_ibg"), accept=r.get("accept"))
+        rows.append(row)
+        if verbose:
+            v = "  n/a" if rms is None else f"{rms:6.2f}"
+            print(f"  [{label}] E4 T{row['transformer'] or '-'} {row['amount']:+.0f} Mvar: RMS dV {v} e-3 pu "
+                  f"accepted {row['n_accepted']}/{row['n_starts']}", flush=True)
+    return dict(label=label, repro_mvar=repro, model_check=chk, q_base=sets.q_base.tolist(),
+                band=list(sets.band), positions=positions, v0={int(k): v for k, v in v0.items()},
                 starts=[n for n, _, _ in sp], rows=rows)
 
 

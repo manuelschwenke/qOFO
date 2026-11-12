@@ -211,7 +211,8 @@ def build(net, g: Grid, *, ibg_bounds: Dict[int, Tuple[float, float]], v_buses: 
           band: Tuple[float, float], lines: Sequence[int], trafos: Sequence[int],
           cost: Sequence[float], hold: Optional[Dict[int, float]] = None,
           hold_tol_mvar: float = 0.05, v_init: Optional[np.ndarray] = None,
-          q_init: Optional[Dict[int, float]] = None):
+          q_init: Optional[Dict[int, float]] = None, total: Optional[float] = None,
+          v_target: Optional[Dict[int, float]] = None):
     """Pyomo model: minimise sum_j cost_j * Q_hv,j (Mvar, import positive) of
     the interface transformers ``trafos`` with the interfaces in ``hold``
     (position -> Mvar) held, subject to the AC power flow, IBG envelopes,
@@ -317,7 +318,19 @@ def build(net, g: Grid, *, ibg_bounds: Dict[int, Tuple[float, float]], v_buses: 
     for j, qv in (hold or {}).items():
         m.hold.add(m.qif[j] >= (qv - hold_tol_mvar) / S_BASE)
         m.hold.add(m.qif[j] <= (qv + hold_tol_mvar) / S_BASE)
-    m.obj = pyo.Objective(expr=sum(float(c) * m.qif[j] for j, c in enumerate(cost)), sense=pyo.minimize)
+    if total is not None:
+        m.hold.add(sum(m.qif[j] for j in range(len(trafos))) >= (total - hold_tol_mvar) / S_BASE)
+        m.hold.add(sum(m.qif[j] for j in range(len(trafos))) <= (total + hold_tol_mvar) / S_BASE)
+    if v_target is None:
+        m.obj = pyo.Objective(expr=sum(float(c) * m.qif[j] for j, c in enumerate(cost)), sense=pyo.minimize)
+    else:
+        # E4: smallest voltage displacement of the monitored buses from v_target
+        # (|V| of the zero-request state), sum of squares (pu^2)
+        m.vmon = pyo.Var(vb, bounds=(0.3, 1.6))
+        for b in vb:
+            m.vmon[b].value = float(abs(v_start[b]))
+        m.vmon_def = pyo.Constraint(vb, rule=lambda m, b: m.vmon[b] ** 2 == m.e[b] ** 2 + m.f[b] ** 2)
+        m.obj = pyo.Objective(expr=sum((m.vmon[b] - float(v_target[b])) ** 2 for b in vb), sense=pyo.minimize)
     return m
 
 

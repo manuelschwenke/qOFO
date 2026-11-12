@@ -45,18 +45,20 @@ def _snapshot(path: str):
     return _SNAP[path]
 
 
-def _task(variant: str, window: str, path: str, zones: Dict[int, int], out: str) -> Dict[str, Any]:
+def _task(variant: str, window: str, path: str, zones: Dict[int, int], out: str,
+          problem: str = "cap") -> Dict[str, Any]:
     import warnings
     warnings.filterwarnings("ignore")
     from experiments.ch_12_case3_sts_support import k3_swp2_cap as ka
     from experiments.ch_12_case3_sts_support import swp2_variants as v2
     t0 = time.perf_counter()
     snap = _snapshot(path)
-    f = Path(out) / "cap" / f"{variant}__{window}.json"
+    f = Path(out) / _sub(problem) / f"{variant}__{window}.json"
     try:
         var = v2.apply(snap, variant, zones)
-        res = ka.capability(var, label=f"{variant}__{window}", verbose=False,
-                            ref_trafos=[int(t) for t in snap["hv"].coupling_trafo_indices])
+        fn = ka.e4 if problem == "e4" else ka.capability
+        res = fn(var, label=f"{variant}__{window}", verbose=False,
+                 ref_trafos=[int(t) for t in snap["hv"].coupling_trafo_indices])
         res.update(status="done", variant=variant, group=v2.VARIANTS[variant]["group"], window=window)
     except Exception as exc:  # noqa: BLE001 -- recorded as an outcome
         res = dict(status="failed", variant=variant, group=v2.VARIANTS[variant]["group"], window=window,
@@ -67,10 +69,14 @@ def _task(variant: str, window: str, path: str, zones: Dict[int, int], out: str)
                 error=res.get("error"))
 
 
+def _sub(problem: str) -> str:
+    return "cap_e4" if problem == "e4" else "cap"
+
+
 def simulate(out: Path, ops: Dict[str, Any], variants: Sequence[str], windows: Sequence[str],
-             jobs: int) -> Dict[str, int]:
+             jobs: int, problem: str = "cap") -> Dict[str, int]:
     from experiments.ch_12_case3_sts_support import swp2_variants as v2
-    (out / "cap").mkdir(parents=True, exist_ok=True)
+    (out / _sub(problem)).mkdir(parents=True, exist_ok=True)
     zfile = out / "zones.json"
     if zfile.exists():
         zones = {int(k): int(v) for k, v in json.loads(zfile.read_text("utf-8")).items()}
@@ -81,17 +87,17 @@ def simulate(out: Path, ops: Dict[str, Any], variants: Sequence[str], windows: S
         v2.guard(_snapshot(ops[w]["path"]), zones, variants)
     print(f"guard: {len(variants)} variants x {len(windows)} windows controlled; zones {zones}", flush=True)
     tasks = [(v, w) for w in windows for v in variants
-             if not (out / "cap" / f"{v}__{w}.json").exists()]
+             if not (out / _sub(problem) / f"{v}__{w}.json").exists()]
     print(f"{len(tasks)} tasks, {jobs} workers", flush=True)
     counts: Dict[str, int] = {}
     if jobs <= 1:
-        results = (_task(v, w, ops[w]["path"], zones, str(out)) for v, w in tasks)
+        results = (_task(v, w, ops[w]["path"], zones, str(out), problem) for v, w in tasks)
         for r in results:
             counts[r["status"]] = counts.get(r["status"], 0) + 1
             print(f"  {r['variant']}__{r['window']}: {r['status']} {r['wall_s']:.0f} s {r['error'] or ''}", flush=True)
         return counts
     with ProcessPoolExecutor(max_workers=jobs) as ex:
-        futs = [ex.submit(_task, v, w, ops[w]["path"], zones, str(out)) for v, w in tasks]
+        futs = [ex.submit(_task, v, w, ops[w]["path"], zones, str(out), problem) for v, w in tasks]
         for k, fu in enumerate(as_completed(futs), 1):
             r = fu.result()
             counts[r["status"]] = counts.get(r["status"], 0) + 1
@@ -145,6 +151,40 @@ def tables(out: Path) -> List[Dict[str, Any]]:
     return rows
 
 
+def write_table_e4(out: Path) -> Path:
+    """One row per (variant, window, E4 problem): RMS and largest voltage
+    displacement (1e-3 pu) and the ratio of the RMS to ref."""
+    rows = []
+    for f in sorted((out / "cap_e4").glob("*.json")):
+        d = json.loads(f.read_text("utf-8"))
+        if d.get("status") != "done":
+            rows.append(dict(variant=d["variant"], group=d["group"], window=d["window"], kind="failed",
+                             error=d.get("error")))
+            continue
+        for r in d["rows"]:
+            rows.append(dict(variant=d["variant"], group=d["group"], window=d["window"], kind="E4",
+                             transformer=r["transformer"], amount=r["amount"], rms_e3pu=r["rms_e3pu"],
+                             max_e3pu=r["max_e3pu"], n_accepted=r["n_accepted"], n_starts=r["n_starts"],
+                             binding_class=_bind_class(r["binding"]), reason=r["reason"]))
+    ref = {(r["window"], r["transformer"], r["amount"]): r["rms_e3pu"] for r in rows
+           if r.get("variant") == "ref" and r["kind"] == "E4"}
+    for r in rows:
+        if r["kind"] != "E4":
+            continue
+        r0 = ref.get((r["window"], r["transformer"], r["amount"]))
+        r["over_ref"] = (r["rms_e3pu"] / r0 if r0 not in (None, 0) and r["rms_e3pu"] is not None else None)
+    keys: List[str] = []
+    for r in rows:
+        keys += [k for k in r if k not in keys]
+    f = out / "swp2_e4.csv"
+    with open(f, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=keys)
+        w.writeheader()
+        w.writerows(rows)
+    print(f"wrote {f} ({len(rows)} rows)")
+    return f
+
+
 def write_table(out: Path) -> Path:
     rows = tables(out)
     keys: List[str] = []
@@ -170,9 +210,11 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--note", default="")
     ap.add_argument("--tag", default=None)
     ap.add_argument("--table", type=Path, default=None, help="write swp2_capability.csv; no solving")
+    ap.add_argument("--problem", default="cap", choices=("cap", "e4"),
+                    help="cap: E1-E3; e4: minimum voltage displacement (design D-a amounts)")
     a = ap.parse_args(argv)
     if a.table is not None:
-        write_table(a.table)
+        (write_table_e4 if a.problem == "e4" else write_table)(a.table)
         return
     if a.ops is None:
         ap.error("--ops is required")
@@ -194,8 +236,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             {n: dict(v, edits=[[e, kw] for e, kw in v["edits"]],
                      fields=sorted(f"{t}.{c}" for t, c in v2.allowed_fields(n)))
              for n, v in v2.VARIANTS.items() if n in variants}, indent=1, default=list), encoding="utf-8")
-        counts = simulate(out, ops, variants, windows, a.jobs)
-        write_table(out)
+        counts = simulate(out, ops, variants, windows, a.jobs, a.problem)
+        (write_table_e4 if a.problem == "e4" else write_table)(out)
         return counts
 
     if a.dev_out is not None:
@@ -210,14 +252,19 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             __file__, target=TARGET, feeds=FEEDS, config=snap["config"], paramset=_v.PARAMSET,
             parameters={
                 "sts": snap["sts_id"], "ops": {w: ops[w].get("start") for w in windows},
-                "layer": "A: network capability by AC-OPF, no controller",
+                "layer": "A: network capability by AC-OPF, no controller" + (
+                    "; E4 minimum voltage displacement" if a.problem == "e4" else ""),
                 "model": "opf_rect: rectangular AC power flow on pandapower Ybus/Yf/Yt, three boundary "
                          "sources fixed, ZIP loads, IBG Q in the plant envelope at fixed P, band on the "
                          "controller's monitored buses, line and winding current <= 100 %, taps and banks held",
                 "solver": f"Ipopt (IDAES ext. 3.4.2) from starts {list(ka.STARTS)}; acceptance by an "
                           "independent pandapower power flow (metrics_sts rule)",
-                "problems": "E1 +/- sum of interface Q (split free); E2 j+/- one transformer, others held "
-                            f"+/-{ka.HOLD_TOL_MVAR} Mvar; E3 j+/- one transformer, others free",
+                "problems": ("E4: min sum of (|V|-|V0|)^2 over the monitored buses for a fixed change, "
+                             f"+/-{ka.E4_TOTAL_MVAR} Mvar total (split free) and +/-{ka.E4_SINGLE_MVAR} Mvar "
+                             "at one transformer (others held); amounts = design D-a recommendation"
+                             if a.problem == "e4" else
+                             "E1 +/- sum of interface Q (split free); E2 j+/- one transformer, others held "
+                             f"+/-{ka.HOLD_TOL_MVAR} Mvar; E3 j+/- one transformer, others free"),
                 "variants": {n: dict(group=v["group"], label=v["label"],
                                      edits=[[e, kw] for e, kw in v["edits"]])
                              for n, v in v2.VARIANTS.items()},
@@ -226,11 +273,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             time_series="2 captured anchors W6, W2 (run 0004), profiles held (fixed boundary)",
             note=a.note, tag=a.tag, resume=a.run_dir) as run:
         counts = _go(run.root)
-        run.describe_output("cap/", "<variant>__<window>.json: Layer A problems, every start, "
-                            "accepted optimum, binding limits, acceptance power flow")
+        run.describe_output(f"{_sub(a.problem)}/", "<variant>__<window>.json: Layer A problems, every "
+                            "start, accepted optimum, binding limits, acceptance power flow")
         run.describe_output("zones.json", "STS bus -> coupler position (transformer zone)")
         run.describe_output("variants.json", "variant registry (swp2_variants.VARIANTS)")
-        run.describe_output("swp2_capability.csv", "one row per variant, window and problem")
+        run.describe_output("swp2_e4.csv" if a.problem == "e4" else "swp2_capability.csv",
+                            "one row per variant, window and problem")
         print("done:", counts)
 
 

@@ -330,8 +330,9 @@ def tables(out: Path) -> Dict[str, List[Dict[str, Any]]]:
     """``swp_settle.csv`` (variant OPs), ``swp_requests.csv`` (one row per
     request, Delta f_V against the zero request of the same variant, OP and tap
     policy), ``swp_edges.csv`` (declared, joint, delivered edge per variant, OP,
-    taps, direction, and the ratio to ``ref``).  Inadmissible and failed
-    points stay in, with their class."""
+    taps, direction, and the ratio to ``ref``, per binding coupler and as total
+    Q over the requested couplers).  Inadmissible and failed points stay in,
+    with their class."""
     settles = {(_skey(s)): s for s in load_dir(out, "settle")}
     s_rows = []
     for k, s in sorted(settles.items()):
@@ -386,11 +387,14 @@ def tables(out: Path) -> Dict[str, List[Dict[str, Any]]]:
             hit = [d for d in recs if abs(d["eta"] - a) < 1e-9 and "f_v" in d["metrics"]]
             dfv[f"d_f_v_{a:g}"] = (hit[0]["metrics"]["f_v"] - fz) if hit and fz is not None else None
             dfv[f"outcome_{a:g}"] = hit[0]["metrics"]["outcome"] if hit else None
+        d_adm = request_edge(best)["achieved"] if best else 0.0
         e_rows.append(dict(variant=v, group=sv.VARIANTS[v]["group"], op=w, taps=taps,
                            direction=name, declared=declared, joint=joint,
-                           delivered_adm=request_edge(best)["achieved"] if best else 0.0,
+                           delivered_adm=d_adm,
                            delivered_all=(request_edge(best_all)["achieved"]
                                           if "dq_del" in best_all["metrics"] else None),
+                           n_active=int(np.count_nonzero(r)),
+                           delivered_total_adm=d_adm * float(np.abs(r).sum()),
                            outcome_at_edge=best["metrics"]["outcome"] if best else "none_admissible",
                            n_requests=len(recs), n_admissible=len(adm), **dfv))
     ref = {(e["op"], e["taps"], e["direction"]): e for e in e_rows if e["variant"] == "ref"}
@@ -398,6 +402,11 @@ def tables(out: Path) -> Dict[str, List[Dict[str, Any]]]:
         r0 = ref.get((e["op"], e["taps"], e["direction"]))
         e["delivered_over_ref"] = (e["delivered_adm"] / r0["delivered_adm"]
                                    if r0 and r0["delivered_adm"] else None)
+        # Total Q along the request: the binding amplitude times ||r||_1, i.e.
+        # summed over the requested couplers.  Equal to delivered_over_ref
+        # unless the variant keeps fewer couplers than ref (common directions).
+        e["total_over_ref"] = (e["delivered_total_adm"] / r0["delivered_total_adm"]
+                               if r0 and r0["delivered_total_adm"] else None)
         e["declared_over_ref"] = (e["declared"] / r0["declared"]
                                   if r0 and r0["declared"] else None)
         for a in ABS_MVAR:

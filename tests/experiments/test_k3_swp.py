@@ -83,6 +83,33 @@ def test_task_counts():
                                ks.WINDOWS)) == 111
 
 
+def test_edges_total_q_against_ref(tmp_path):
+    """One coupler delivering 60 Mvar against ref's 30 Mvar on each of three:
+    2x per binding coupler, 60/90 in total Q over the requested couplers."""
+    import json
+    settles = {(s["variant"], s["op"]): s for s in _fake_settles()}
+    (tmp_path / "settle").mkdir()
+    (tmp_path / "runs").mkdir()
+    recs = []
+    for v, r, dq in (("ref", [1.0, 1.0, 1.0], [30.0, 31.0, 30.0]), ("cpl_1", [1.0], [60.0])):
+        s = settles[(v, "W6")]
+        (tmp_path / "settle" / f"{v}__W6.json").write_text(json.dumps(s), "utf-8")
+        base = dict(variant=v, group=s["group"], op="W6", taps="enabled", grid="abs+joint",
+                    edge=60.0)
+        recs.append(dict(base, direction="zero", eta=0.0, r=[0.0] * len(r),
+                         metrics=dict(outcome="tracked_admissible", f_v=0.010)))
+        recs.append(dict(base, direction="common+", eta=60.0, r=r,
+                         metrics=dict(outcome="shortfall_admissible", f_v=0.012, dq_del=dq)))
+    for d in recs:
+        (tmp_path / "runs" / f"{ks._bkey(d)}.json").write_text(json.dumps(d), "utf-8")
+    e = {x["variant"]: x for x in ks.tables(tmp_path)["edges"]}
+    assert e["ref"]["delivered_adm"] == pytest.approx(30.0) and e["ref"]["n_active"] == 3
+    assert e["ref"]["delivered_total_adm"] == pytest.approx(90.0)
+    assert e["cpl_1"]["delivered_over_ref"] == pytest.approx(2.0)
+    assert e["cpl_1"]["total_over_ref"] == pytest.approx(60.0 / 90.0)
+    assert e["ref"]["total_over_ref"] == pytest.approx(1.0)
+
+
 def test_failed_settle_gets_no_battery():
     s = _fake_settles()[:1]
     s[0]["status"] = "prepare_failed"

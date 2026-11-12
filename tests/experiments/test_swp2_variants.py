@@ -41,7 +41,9 @@ def test_zones_guard_and_placements():
     cpl = [int(b) for b in snap["hv"].coupling_hv_bus_indices]
     assert [z[b] for b in cpl] == [0, 1, 2]            # each coupler bus is in its own zone
     changed = v2.guard(snap, z)
-    assert changed["ref"] == [] and changed["split_bal"] == ["sgen.bus"]
+    assert changed["ref"] == [] and "sgen.bus" in changed["split_bal"]
+    for n, fields in changed.items():
+        assert set(fields) <= {f"{t}.{c}" for t, c in v2.allowed_fields(n)}
     near = v2.apply(snap, "dist_near", z)
     for s in snap["hv"].sgen_indices:
         b = int(near["net"].sgen.at[int(s), "bus"])
@@ -49,3 +51,8 @@ def test_zones_guard_and_placements():
         assert z[int(snap["net"].sgen.at[int(s), "bus"])] == cpl.index(b)   # zone kept
     conc = v2.apply(snap, "split_conc", z)
     assert {z[int(conc["net"].sgen.at[int(s), "bus"])] for s in snap["hv"].sgen_indices} == {1}
+    # no IBG shares a bus with a voltage-dependent load (pandapower would scale its P by |V|)
+    from experiments.ch_12_case3_sts_support import k3_swp2_cap as ka, opf_rect as orc
+    net, sets, _ = ka.layer_a_net(conc)
+    chk = orc.check_model(net, orc.grid_from_net(net, sets.ibg), sets.trafos, sets.lines)
+    assert chk["balance_mva"] < 1e-3, chk

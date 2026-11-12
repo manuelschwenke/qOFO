@@ -1,0 +1,238 @@
+"""K3-SWP2 Layer A run: network capability (E1, E2, E3) of every SWP2 variant
+at the windows W6 and W2, by our own AC-OPF (``k3_swp2_cap``, ``opf_rect``).
+
+Design: docs/architecture/2026-11-12_ch11_k3_swp2_redesign.md (Z:\\Python_Projekte\\qOFO).
+
+Per (variant, window) task: the captured OP of run 0004 is edited
+(``swp2_variants.apply``), isolated at the window's boundary phasors, checked
+against its own base power flow, and every problem is solved by Ipopt from six
+consistent starts; each optimum is accepted by an independent pandapower power
+flow (admissibility rule of ``metrics_sts``).  Zones are computed once on the
+W6 reference and used for all variants and windows.  The guard runs on every
+window before any problem is solved.  Resumable: finished tasks are skipped.
+
+  python -m experiments.ch_12_case3_sts_support.k3_swp2 --ops <0004>/ops.json --jobs 10 --tag T
+  python -m experiments.ch_12_case3_sts_support.k3_swp2 --table <run dir>
+"""
+from __future__ import annotations
+
+import os
+
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+
+import argparse
+import csv
+import json
+import socket
+import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+TARGET = "ch:case_sts:sweep"
+FEEDS = ["fig:case_sts:map", "tab:case_sts:sweep"]
+WINDOWS = ("W6", "W2")
+ZONE_WINDOW = "W6"
+
+_SNAP: Dict[str, Any] = {}
+
+
+def _snapshot(path: str):
+    from experiments.ch_12_case3_sts_support.sts_boundary import load_op
+    if path not in _SNAP:
+        _SNAP[path] = load_op(Path(path))
+    return _SNAP[path]
+
+
+def _task(variant: str, window: str, path: str, zones: Dict[int, int], out: str) -> Dict[str, Any]:
+    import warnings
+    warnings.filterwarnings("ignore")
+    from experiments.ch_12_case3_sts_support import k3_swp2_cap as ka
+    from experiments.ch_12_case3_sts_support import swp2_variants as v2
+    t0 = time.perf_counter()
+    snap = _snapshot(path)
+    f = Path(out) / "cap" / f"{variant}__{window}.json"
+    try:
+        var = v2.apply(snap, variant, zones)
+        res = ka.capability(var, label=f"{variant}__{window}", verbose=False,
+                            ref_trafos=[int(t) for t in snap["hv"].coupling_trafo_indices])
+        res.update(status="done", variant=variant, group=v2.VARIANTS[variant]["group"], window=window)
+    except Exception as exc:  # noqa: BLE001 -- recorded as an outcome
+        res = dict(status="failed", variant=variant, group=v2.VARIANTS[variant]["group"], window=window,
+                   error=f"{type(exc).__name__}: {str(exc)[:300]}")
+    res["wall_s"] = time.perf_counter() - t0
+    f.write_text(json.dumps(res, indent=1, default=float), encoding="utf-8")
+    return dict(variant=variant, window=window, status=res["status"], wall_s=res["wall_s"],
+                error=res.get("error"))
+
+
+def simulate(out: Path, ops: Dict[str, Any], variants: Sequence[str], windows: Sequence[str],
+             jobs: int) -> Dict[str, int]:
+    from experiments.ch_12_case3_sts_support import swp2_variants as v2
+    (out / "cap").mkdir(parents=True, exist_ok=True)
+    zfile = out / "zones.json"
+    if zfile.exists():
+        zones = {int(k): int(v) for k, v in json.loads(zfile.read_text("utf-8")).items()}
+    else:
+        zones = v2.zones(_snapshot(ops[ZONE_WINDOW]["path"]))
+        zfile.write_text(json.dumps(zones, indent=1), encoding="utf-8")
+    for w in windows:                                    # guard before anything is solved
+        v2.guard(_snapshot(ops[w]["path"]), zones, variants)
+    print(f"guard: {len(variants)} variants x {len(windows)} windows controlled; zones {zones}", flush=True)
+    tasks = [(v, w) for w in windows for v in variants
+             if not (out / "cap" / f"{v}__{w}.json").exists()]
+    print(f"{len(tasks)} tasks, {jobs} workers", flush=True)
+    counts: Dict[str, int] = {}
+    if jobs <= 1:
+        results = (_task(v, w, ops[w]["path"], zones, str(out)) for v, w in tasks)
+        for r in results:
+            counts[r["status"]] = counts.get(r["status"], 0) + 1
+            print(f"  {r['variant']}__{r['window']}: {r['status']} {r['wall_s']:.0f} s {r['error'] or ''}", flush=True)
+        return counts
+    with ProcessPoolExecutor(max_workers=jobs) as ex:
+        futs = [ex.submit(_task, v, w, ops[w]["path"], zones, str(out)) for v, w in tasks]
+        for k, fu in enumerate(as_completed(futs), 1):
+            r = fu.result()
+            counts[r["status"]] = counts.get(r["status"], 0) + 1
+            print(f"  [{k}/{len(tasks)}] {r['variant']}__{r['window']}: {r['status']} {r['wall_s']:.0f} s "
+                  f"{r['error'] or ''}", flush=True)
+    return counts
+
+
+def _bind_class(binding: Optional[Sequence[str]]) -> str:
+    if binding is None:
+        return "none"
+    kinds = []
+    if any(b.startswith("bus") for b in binding):
+        kinds.append("voltage")
+    if any(b.startswith("line") for b in binding):
+        kinds.append("line")
+    if any(b.startswith("trafo3w") for b in binding):
+        kinds.append("winding")
+    if not kinds and any(b.startswith("ibg") for b in binding):
+        kinds.append("device")
+    return "+".join(kinds) or "none"
+
+
+def tables(out: Path) -> List[Dict[str, Any]]:
+    """One row per (variant, window, problem): value, binding class, ratio to ref."""
+    rows = []
+    for f in sorted((out / "cap").glob("*.json")):
+        d = json.loads(f.read_text("utf-8"))
+        if d.get("status") != "done":
+            rows.append(dict(variant=d["variant"], group=d["group"], window=d["window"], kind="failed",
+                             error=d.get("error")))
+            continue
+        for r in d["rows"]:
+            rows.append(dict(variant=d["variant"], group=d["group"], window=d["window"], kind=r["kind"],
+                             sign=r["sign"], transformer=r["transformer"], value=r["value"],
+                             n_accepted=r["n_accepted"], n_starts=r["n_starts"], spread=r["spread"],
+                             binding_class=_bind_class(r["binding"]),
+                             binding=";".join(r["binding"] or []),
+                             winding_max=(r["accept"] or {}).get("winding_loading_max"),
+                             line_max=(r["accept"] or {}).get("line_loading_max"),
+                             v_margin=(r["accept"] or {}).get("v_margin_min"),
+                             reason=r["reason"], n_ibg_active=d["n_ibg_active"]))
+    ref = {(r["window"], r["kind"], r["sign"], r["transformer"]): r["value"]
+           for r in rows if r.get("variant") == "ref" and r["kind"] != "failed"}
+    for r in rows:
+        if r["kind"] == "failed":
+            continue
+        r0 = ref.get((r["window"], r["kind"], r["sign"], r["transformer"]))
+        r["ref_value"] = r0
+        r["over_ref"] = (r["value"] / r0 if r0 not in (None, 0) and r["value"] is not None else None)
+    return rows
+
+
+def write_table(out: Path) -> Path:
+    rows = tables(out)
+    keys: List[str] = []
+    for r in rows:
+        keys += [k for k in r if k not in keys]
+    f = out / "swp2_capability.csv"
+    with open(f, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=keys)
+        w.writeheader()
+        w.writerows(rows)
+    print(f"wrote {f} ({len(rows)} rows)")
+    return f
+
+
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--ops", type=Path, help="ops.json of k3_ops.py (run 0004)")
+    ap.add_argument("--jobs", type=int, default=1)
+    ap.add_argument("--windows", default=",".join(WINDOWS))
+    ap.add_argument("--variants", default="", help="subset (development only)")
+    ap.add_argument("--dev-out", type=Path, default=None, help="development folder, no thesis run")
+    ap.add_argument("--run-dir", default=None, help="resume this thesis run")
+    ap.add_argument("--note", default="")
+    ap.add_argument("--tag", default=None)
+    ap.add_argument("--table", type=Path, default=None, help="write swp2_capability.csv; no solving")
+    a = ap.parse_args(argv)
+    if a.table is not None:
+        write_table(a.table)
+        return
+    if a.ops is None:
+        ap.error("--ops is required")
+    from experiments.ch_12_case3_sts_support import swp2_variants as v2
+    from experiments.ch_12_case3_sts_support.k3_cost import resolve_paths
+    ops = resolve_paths(json.loads(a.ops.read_text(encoding="utf-8")), a.ops)
+    windows = [w.strip() for w in a.windows.split(",") if w.strip()]
+    variants = [v.strip() for v in a.variants.split(",") if v.strip()] or list(v2.VARIANTS)
+    unknown = sorted(set(variants) - set(v2.VARIANTS))
+    if unknown:
+        ap.error(f"unknown variants {unknown}")
+    if a.dev_out is None and (a.variants or tuple(windows) != WINDOWS):
+        ap.error("--variants/--windows only with --dev-out")
+
+    def _go(out: Path) -> Dict[str, int]:
+        (out / "ops.json").write_text(json.dumps({w: ops[w] for w in windows}, indent=1, default=str),
+                                      encoding="utf-8")
+        (out / "variants.json").write_text(json.dumps(
+            {n: dict(v, edits=[[e, kw] for e, kw in v["edits"]],
+                     fields=sorted(f"{t}.{c}" for t, c in v2.allowed_fields(n)))
+             for n, v in v2.VARIANTS.items() if n in variants}, indent=1, default=list), encoding="utf-8")
+        counts = simulate(out, ops, variants, windows, a.jobs)
+        write_table(out)
+        return counts
+
+    if a.dev_out is not None:
+        a.dev_out.mkdir(parents=True, exist_ok=True)
+        print("done:", _go(a.dev_out))
+        return
+    from experiments.ch_11_case2_multisystem import variants as _v
+    from experiments.thesis_runs import start_thesis_run
+    from experiments.ch_12_case3_sts_support import k3_swp2_cap as ka, opf_rect as orc
+    snap = _snapshot(ops[windows[0]]["path"])
+    with start_thesis_run(
+            __file__, target=TARGET, feeds=FEEDS, config=snap["config"], paramset=_v.PARAMSET,
+            parameters={
+                "sts": snap["sts_id"], "ops": {w: ops[w].get("start") for w in windows},
+                "layer": "A: network capability by AC-OPF, no controller",
+                "model": "opf_rect: rectangular AC power flow on pandapower Ybus/Yf/Yt, three boundary "
+                         "sources fixed, ZIP loads, IBG Q in the plant envelope at fixed P, band on the "
+                         "controller's monitored buses, line and winding current <= 100 %, taps and banks held",
+                "solver": f"Ipopt (IDAES ext. 3.4.2) from starts {list(ka.STARTS)}; acceptance by an "
+                          "independent pandapower power flow (metrics_sts rule)",
+                "problems": "E1 +/- sum of interface Q (split free); E2 j+/- one transformer, others held "
+                            f"+/-{ka.HOLD_TOL_MVAR} Mvar; E3 j+/- one transformer, others free",
+                "variants": {n: dict(group=v["group"], label=v["label"],
+                                     edits=[[e, kw] for e, kw in v["edits"]])
+                             for n, v in v2.VARIANTS.items()},
+                "zones": f"1-Mvar injection probes on the {ZONE_WINDOW} reference",
+                "s_base_mva": orc.S_BASE, "jobs": a.jobs, "host": socket.gethostname()},
+            time_series="2 captured anchors W6, W2 (run 0004), profiles held (fixed boundary)",
+            note=a.note, tag=a.tag, resume=a.run_dir) as run:
+        counts = _go(run.root)
+        run.describe_output("cap/", "<variant>__<window>.json: Layer A problems, every start, "
+                            "accepted optimum, binding limits, acceptance power flow")
+        run.describe_output("zones.json", "STS bus -> coupler position (transformer zone)")
+        run.describe_output("variants.json", "variant registry (swp2_variants.VARIANTS)")
+        run.describe_output("swp2_capability.csv", "one row per variant, window and problem")
+        print("done:", counts)
+
+
+if __name__ == "__main__":
+    main()

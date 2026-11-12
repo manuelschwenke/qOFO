@@ -72,10 +72,16 @@ VARIANTS: Dict[str, Dict[str, Any]] = {
     "Z2_Q2": _v("I1_imp_q", "R, X x2, Q x2", ("line_rx", dict(f=2.0)), ("q_envelope", dict(f=2.0))),
 }
 
+#: a placement edit also separates voltage-dependent loads from the buses that
+#: now carry an IBG (the network builder's rule, ``aux_load_buses``): new aux
+#: buses and links, load buses and the aux fields of the HV metadata
+_SEPARATION = frozenset({("load", "bus"), ("bus", "<structure>"), ("line", "<structure>"),
+                         ("hv", "internal_aux_bus_indices"), ("hv", "internal_aux_parent_buses"),
+                         ("hv", "internal_aux_line_indices")})
 EDIT_FIELDS: Dict[str, FrozenSet[Tuple[str, str]]] = {
     **sv.EDIT_FIELDS,
-    "zone_split": frozenset({("sgen", "bus")}),
-    "zone_distance": frozenset({("sgen", "bus")}),
+    "zone_split": frozenset({("sgen", "bus")}) | _SEPARATION,
+    "zone_distance": frozenset({("sgen", "bus")}) | _SEPARATION,
 }
 
 
@@ -140,6 +146,30 @@ def split_assignment(sn: Dict[int, float], zone0: Dict[int, int], n_zones: int,
     return dict(zip(units, best))
 
 
+def _separate(net, hv):
+    """Voltage-dependent loads off every bus that now carries an IBG, onto a new
+    internal aux bus behind the builder's short link
+    (``network.ieee39.aux_load_buses.separate_colocated_zip_loads``).
+
+    Why: pandapower folds sgens into the bus load and applies the bus's ZIP
+    shares to the net injection, so an IBG at a constant-current load bus
+    injects P x |V| (shown 2026-11-12 on a toy: 8 MW -> 8.35 MW at 1.04 pu).
+    The network builder separates loads from every IBG bus for this reason;
+    a placement edit must do the same."""
+    import dataclasses
+    from network.ieee39.aux_load_buses import separate_colocated_zip_loads
+    aux, parents, lines = separate_colocated_zip_loads(
+        net, load_indices=[int(i) for i in hv.load_indices],
+        injection_sgen_indices=[int(s) for s in hv.sgen_indices],
+        aux_subnet="DN_AUX", name_prefix=str(hv.net_id))
+    if not aux:
+        return hv
+    return dataclasses.replace(
+        hv, internal_aux_bus_indices=tuple(hv.internal_aux_bus_indices) + tuple(aux),
+        internal_aux_parent_buses=tuple(hv.internal_aux_parent_buses) + tuple(parents),
+        internal_aux_line_indices=tuple(hv.internal_aux_line_indices) + tuple(lines))
+
+
 def _edit_zone_split(net, hv, ctx, *, kind: str):
     zmap = ctx["zones"]
     cpl = [int(b) for b in hv.coupling_hv_bus_indices]
@@ -154,7 +184,7 @@ def _edit_zone_split(net, hv, ctx, *, kind: str):
     for s in units:
         if target[s] != zone0[s]:
             net.sgen.at[s, "bus"] = _matching_bus(dist, zmap, cpl, bus0[s], target[s])
-    return hv
+    return _separate(net, hv)
 
 
 def _edit_zone_distance(net, hv, ctx, *, kind: str):
@@ -169,7 +199,7 @@ def _edit_zone_distance(net, hv, ctx, *, kind: str):
             net.sgen.at[s, "bus"] = max(_zone_buses(zmap, z), key=lambda b: (dist[b][cpl[z]], -b))
         else:
             raise ValueError(f"unknown distance {kind!r}")
-    return hv
+    return _separate(net, hv)
 
 
 EDITS: Dict[str, Callable] = {**sv.EDITS, "zone_split": _edit_zone_split,

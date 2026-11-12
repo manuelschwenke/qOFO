@@ -75,13 +75,23 @@ def test_accept_rejects_band_violation():
     assert not r["ok"] and "band" in r["reason"]
 
 
-def test_freeze_loads_constant_current_and_impedance():
-    net, _ = _toy()
-    net.load["const_i_p_percent"] = 100.0
+def test_model_reproduces_pandapower_with_zip_loads():
+    from experiments.ch_12_case3_sts_support import opf_rect as orc
+    net, sets = _toy()
+    net.load["const_i_p_percent"] = 60.0
     net.load["const_z_q_percent"] = 100.0
-    vm = net.res_bus.vm_pu.copy()
-    vm[:] = 1.05
-    ka._freeze_loads(net, vm)
-    assert net.load.at[0, "p_mw"] == pytest.approx(2.0 * 1.05)
-    assert net.load.at[0, "q_mvar"] == pytest.approx(0.5 * 1.05 ** 2)
-    assert float(net.load.const_i_p_percent.sum() + net.load.const_z_q_percent.sum()) == 0.0
+    net.sgen.at[0, "q_mvar"] = 4.0
+    ka.base_state(net, sets)
+    g = orc.grid_from_net(net, sets.ibg)
+    chk = orc.check_model(net, g, sets.trafos, sets.lines)
+    assert chk["balance_mva"] < 1e-6 and chk["iface_q_mvar"] < 1e-6
+    assert chk["line_i_ka"] < 1e-6 and chk["winding_i_ka"] < 1e-6
+
+
+def test_hold_keeps_interface():
+    """With the only interface held, nothing can move: value ~ 0."""
+    net, sets = _toy()
+    env = ka.envelope(net, sets)
+    r = ka.solve(net, sets, env, cost=[-1.0], hold={0: float(sets.q_base[0])})
+    assert r["converged"] and r["accept"]["ok"]
+    assert abs(r["q_iface"][0] - sets.q_base[0]) <= ka.HOLD_TOL_MVAR + 1e-6

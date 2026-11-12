@@ -1,0 +1,221 @@
+"""K3-SWP2 variant registry (Layer A first): five factors around the reference,
+two levels each, plus the impedance x Q-range corners.
+
+Design: docs/architecture/2026-11-12_ch11_k3_swp2_redesign.md, section 5.
+The K3-SWP registry (``sts_variants.VARIANTS``, run 0010) stays untouched; this
+module reuses its edits and adds the two zone-based IBG placements.
+
+Transformer zones (F3, F5): an STS bus belongs to the transformer whose
+interface flow changes most when 1 Mvar is injected at that bus, computed
+once on the reference W6 network (``zones``) and used for every variant and
+window.  Distances are series reactances over the in-service STS lines
+(``sts_variants._sts_graph``).
+
+* F3 ``split``: units are reassigned between zones -- ``balanced``: equal
+  installed S_n per zone (exhaustive over the 3^n assignments, then fewest
+  moves); ``concentrated``: every unit in the zone of transformer 2 (code
+  position 1, the reference's largest).  A moved unit goes to the bus of its
+  new zone whose distance to that zone's coupler bus is closest to the
+  unit's present distance to its own zone's coupler bus.
+* F5 ``distance``: every unit stays in its zone -- ``near``: at the zone's
+  coupler bus; ``far``: at the zone bus farthest from it.
+
+Code coupler positions 0, 1, 2 are transformers 1, 2, 3 in the thesis.
+"""
+from __future__ import annotations
+
+import copy
+import itertools
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from experiments.ch_12_case3_sts_support import sts_variants as sv
+
+_E = Tuple[str, Dict[str, Any]]
+
+
+def _v(group: str, label: str, *edits: _E) -> Dict[str, Any]:
+    return dict(group=group, label=label, edits=list(edits))
+
+
+VARIANTS: Dict[str, Dict[str, Any]] = {
+    "ref": _v("reference", "reference"),
+    # F1 IBG reactive range at fixed P (Q envelope)
+    "Q0.5": _v("F1_qrange", "Q range x0.5", ("q_envelope", dict(f=0.5))),
+    "Q2": _v("F1_qrange", "Q range x2", ("q_envelope", dict(f=2.0))),
+    "Q4": _v("F1_qrange", "Q range x4", ("q_envelope", dict(f=4.0))),
+    # F2 line series impedance (fixed topology, ratings, charging)
+    "Z0.5": _v("F2_impedance", "line R, X x0.5", ("line_rx", dict(f=0.5))),
+    "Z2": _v("F2_impedance", "line R, X x2", ("line_rx", dict(f=2.0))),
+    # F3 split of the IBGs between transformer zones
+    "split_bal": _v("F3_split", "IBGs balanced between zones", ("zone_split", dict(kind="balanced"))),
+    "split_conc": _v("F3_split", "IBGs all in zone of transformer 2",
+                     ("zone_split", dict(kind="concentrated"))),
+    # F4 two of three transformers, constant total rating (x1.5) and unit rating
+    "T23_S": _v("F4_couplers", "transformers 2, 3, rating x1.5",
+                ("couplers", dict(keep=[1, 2])), ("coupler_rating", dict(f=1.5))),
+    "T13_S": _v("F4_couplers", "transformers 1, 3, rating x1.5",
+                ("couplers", dict(keep=[0, 2])), ("coupler_rating", dict(f=1.5))),
+    "T12_S": _v("F4_couplers", "transformers 1, 2, rating x1.5",
+                ("couplers", dict(keep=[0, 1])), ("coupler_rating", dict(f=1.5))),
+    "T23_U": _v("F4_couplers", "transformers 2, 3, unit rating", ("couplers", dict(keep=[1, 2]))),
+    "T13_U": _v("F4_couplers", "transformers 1, 3, unit rating", ("couplers", dict(keep=[0, 2]))),
+    "T12_U": _v("F4_couplers", "transformers 1, 2, unit rating", ("couplers", dict(keep=[0, 1]))),
+    # F5 distance to the transformer at a fixed split
+    "dist_near": _v("F5_distance", "IBGs at their zone's coupler bus", ("zone_distance", dict(kind="near"))),
+    "dist_far": _v("F5_distance", "IBGs at their zone's farthest bus", ("zone_distance", dict(kind="far"))),
+    # I1 impedance x Q range (Layer A only)
+    "Z0.5_Q0.5": _v("I1_imp_q", "R, X x0.5, Q x0.5", ("line_rx", dict(f=0.5)), ("q_envelope", dict(f=0.5))),
+    "Z0.5_Q2": _v("I1_imp_q", "R, X x0.5, Q x2", ("line_rx", dict(f=0.5)), ("q_envelope", dict(f=2.0))),
+    "Z2_Q0.5": _v("I1_imp_q", "R, X x2, Q x0.5", ("line_rx", dict(f=2.0)), ("q_envelope", dict(f=0.5))),
+    "Z2_Q2": _v("I1_imp_q", "R, X x2, Q x2", ("line_rx", dict(f=2.0)), ("q_envelope", dict(f=2.0))),
+}
+
+EDIT_FIELDS: Dict[str, FrozenSet[Tuple[str, str]]] = {
+    **sv.EDIT_FIELDS,
+    "zone_split": frozenset({("sgen", "bus")}),
+    "zone_distance": frozenset({("sgen", "bus")}),
+}
+
+
+# =============================================================================
+#  Zones
+# =============================================================================
+
+def zones(snapshot: Dict[str, Any]) -> Dict[int, int]:
+    """STS bus -> coupler position whose interface flow changes most for a
+    1 Mvar injection at the bus (AC power flow on the isolated reference)."""
+    import pandapower as pp
+    from experiments.ch_12_case3_sts_support.k3_swp2_cap import layer_a_net
+    net, sets, _ = layer_a_net(snapshot)
+    out = {}
+    for b in sets.v_buses:
+        n = copy.deepcopy(net)
+        pp.create_sgen(n, int(b), p_mw=0.0, q_mvar=1.0, name="zone_probe")
+        pp.runpp(n, calculate_voltage_angles=True)
+        dq = np.array([float(n.res_trafo3w.at[t, "q_hv_mvar"]) for t in sets.trafos]) - sets.q_base
+        out[int(b)] = int(np.argmax(-dq))          # injection lowers the import most there
+    return out
+
+
+def _dist(net, hv) -> Dict[int, Dict[int, float]]:
+    import networkx as nx
+    return dict(nx.all_pairs_dijkstra_path_length(sv._sts_graph(net, hv)))
+
+
+def _zone_buses(zmap: Dict[int, int], j: int) -> List[int]:
+    return sorted(b for b, z in zmap.items() if z == j)
+
+
+def _matching_bus(dist, zmap, cpl, unit_bus: int, target_zone: int) -> int:
+    """Bus of ``target_zone`` whose distance to its coupler bus is closest to the
+    unit's distance to its own zone's coupler bus."""
+    d0 = dist[unit_bus][cpl[zmap[unit_bus]]]
+    c = cpl[target_zone]
+    return min(_zone_buses(zmap, target_zone), key=lambda b: (abs(dist[b][c] - d0), b))
+
+
+def split_assignment(sn: Dict[int, float], zone0: Dict[int, int], n_zones: int,
+                     kind: str) -> Dict[int, int]:
+    """Unit -> zone: ``balanced`` minimises the largest deviation of the zone S_n
+    sums from an equal third, then the number of moved units; ``concentrated``
+    puts every unit into zone 1."""
+    units = sorted(sn)
+    if kind == "concentrated":
+        return {s: 1 for s in units}
+    if kind != "balanced":
+        raise ValueError(f"unknown split {kind!r}")
+    tot = sum(sn.values())
+    best, best_key = None, None
+    for combo in itertools.product(range(n_zones), repeat=len(units)):
+        sums = [0.0] * n_zones
+        for s, z in zip(units, combo):
+            sums[z] += sn[s]
+        dev = max(abs(x - tot / n_zones) for x in sums)
+        moves = sum(1 for s, z in zip(units, combo) if z != zone0[s])
+        key = (round(dev, 6), moves, combo)
+        if best_key is None or key < best_key:
+            best, best_key = combo, key
+    return dict(zip(units, best))
+
+
+def _edit_zone_split(net, hv, ctx, *, kind: str):
+    zmap = ctx["zones"]
+    cpl = [int(b) for b in hv.coupling_hv_bus_indices]
+    if len(cpl) != 3:
+        raise ValueError("zone_split acts on the reference coupler set")
+    dist = _dist(net, hv)
+    units = [int(s) for s in hv.sgen_indices]
+    bus0 = {s: int(net.sgen.at[s, "bus"]) for s in units}
+    zone0 = {s: zmap[bus0[s]] for s in units}
+    sn = {s: float(net.sgen.at[s, "sn_mva"]) for s in units}
+    target = split_assignment(sn, zone0, len(cpl), kind)
+    for s in units:
+        if target[s] != zone0[s]:
+            net.sgen.at[s, "bus"] = _matching_bus(dist, zmap, cpl, bus0[s], target[s])
+    return hv
+
+
+def _edit_zone_distance(net, hv, ctx, *, kind: str):
+    zmap = ctx["zones"]
+    cpl = [int(b) for b in hv.coupling_hv_bus_indices]
+    dist = _dist(net, hv)
+    for s in (int(x) for x in hv.sgen_indices):
+        z = zmap[int(net.sgen.at[s, "bus"])]
+        if kind == "near":
+            net.sgen.at[s, "bus"] = cpl[z]
+        elif kind == "far":
+            net.sgen.at[s, "bus"] = max(_zone_buses(zmap, z), key=lambda b: (dist[b][cpl[z]], -b))
+        else:
+            raise ValueError(f"unknown distance {kind!r}")
+    return hv
+
+
+EDITS: Dict[str, Callable] = {**sv.EDITS, "zone_split": _edit_zone_split,
+                              "zone_distance": _edit_zone_distance}
+
+
+def allowed_fields(name: str):
+    out = set()
+    for e, _ in VARIANTS[name]["edits"]:
+        out |= set(EDIT_FIELDS[e])
+    return out
+
+
+def apply(snapshot: Dict[str, Any], name: str, zmap: Dict[int, int]) -> Dict[str, Any]:
+    """Snapshot of variant ``name``: deep copies of net and HV metadata, edited,
+    plant loops refreshed; the result is a snapshot for ``k3_swp2_cap``."""
+    if snapshot["sts_id"] != sv.STS_ID:
+        raise ValueError(f"the K3-SWP2 registry is written for {sv.STS_ID}")
+    net = copy.deepcopy(snapshot["net"])
+    hv = copy.deepcopy(snapshot["hv"])
+    ctx = dict(config=snapshot["config"], time_s=float(snapshot["time_s"]), zones=dict(zmap),
+               ref_trafos=tuple(int(t) for t in snapshot["hv"].coupling_trafo_indices))
+    for edit, kw in VARIANTS[name]["edits"]:
+        hv = EDITS[edit](net, hv, ctx, **kw)
+    sv.refresh_plant_loops(net, hv)
+    out = dict(snapshot)
+    out.update(net=net, hv=hv, variant=name)
+    return out
+
+
+def guard(snapshot: Dict[str, Any], zmap: Dict[int, int], names: Optional[Sequence[str]] = None
+          ) -> Dict[str, List[str]]:
+    """Every variant changes exactly fields it declares, every declared edit
+    acts, and ``ref`` changes nothing (the K3-SWP rule, ``sts_variants.net_diff``)."""
+    out = {}
+    ref_net, ref_hv = snapshot["net"], snapshot["hv"]
+    for n in (names or list(VARIANTS)):
+        var = apply(snapshot, n, zmap)
+        diff = sv.net_diff(ref_net, var["net"], ref_hv, var["hv"])
+        changed = {k for k, v in diff.items() if v}
+        extra = sorted(f"{t}.{c}" for t, c in changed - allowed_fields(n))
+        if extra:
+            raise AssertionError(f"{n}: undeclared changes {extra}")
+        if n == "ref" and changed:
+            raise AssertionError(f"ref changes {sorted(changed)}")
+        if n != "ref" and not changed:
+            raise AssertionError(f"{n}: no edit acted")
+        out[n] = sorted(f"{t}.{c}" for t, c in changed)
+    return out

@@ -77,6 +77,8 @@ class Sets:
     band: tuple
     q_base: np.ndarray = field(default_factory=lambda: np.zeros(0))
     p_base: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    #: boundary block applied (K3-SWP2-B) and the admissibility of the zero-request state
+    boundary: Dict[str, Any] = field(default_factory=dict)
 
 
 def _band(snapshot: Dict[str, Any]) -> tuple:
@@ -90,10 +92,18 @@ def _band(snapshot: Dict[str, Any]) -> tuple:
     raise ValueError("snapshot has neither a controller nor a config with the STS band")
 
 
-def layer_a_net(snapshot: Dict[str, Any], band: Optional[tuple] = None):
+def layer_a_net(snapshot: Dict[str, Any], band: Optional[tuple] = None,
+                ref_trafos: Optional[Sequence[int]] = None):
     """Isolated STS without plant controllers, IBGs at their actual outputs,
     base power flow solved.  Returns (net, Sets, repro) where ``repro`` is the
-    deviation of the base interface flows from the snapshot's."""
+    deviation of the base interface flows from the snapshot's (at zero shift).
+
+    Boundary block (K3-SWP2-B, optional): ``snapshot["boundary_shift_pu"]``
+    = {reference position: dv} shifts the source |V| at each coupler primary
+    (angles kept; position 0, 1, 2 = transformers 1, 2, 3, 3 = an added fourth);
+    ``snapshot["boundary_taps"]`` = "held" (taps at the captured positions) or
+    "relay" (the coupler tap relays re-settle once after the shift, then held).
+    ``sets.boundary`` records the block, the taps and the zero-request state."""
     from experiments.ch_12_case3_sts_support.sts_boundary import isolate
     hv = snapshot["hv"]
     net = isolate(snapshot)
@@ -104,7 +114,6 @@ def layer_a_net(snapshot: Dict[str, Any], band: Optional[tuple] = None):
     for s in net.sgen.index:
         if s in net.res_sgen.index and np.isfinite(net.res_sgen.at[s, "q_mvar"]):
             net.sgen.at[s, "q_mvar"] = float(net.res_sgen.at[s, "q_mvar"])
-    net.controller = net.controller.iloc[0:0]
     prim = [int(net.trafo3w.at[t, "hv_bus"]) for t in trafos]
     ext = []
     for b in prim:
@@ -112,6 +121,29 @@ def layer_a_net(snapshot: Dict[str, Any], band: Optional[tuple] = None):
         if len(e) != 1:
             raise ValueError(f"primary bus {b}: {len(e)} ext_grids")
         ext.append(e[0])
+    shift = snapshot.get("boundary_shift_pu")
+    taps = snapshot.get("boundary_taps", "held")
+    if taps not in ("held", "relay"):
+        raise ValueError(f"boundary_taps {taps!r}: 'held' or 'relay'")
+    if taps == "relay" and shift is None:
+        raise ValueError("boundary_taps 'relay' needs a boundary_shift_pu")
+    bnd: Dict[str, Any] = dict(taps=taps, shift_pu=None)
+    repro0 = None
+    if shift is not None:
+        pp.runpp(net, calculate_voltage_angles=True)             # zero shift: isolation check
+        d0 = np.abs(np.array([float(net.res_trafo3w.at[t, "q_hv_mvar"]) for t in trafos]) - q_snap)
+        repro0 = float(np.nanmax(d0)) if np.isfinite(d0).any() else float("nan")
+        pos = _positions(ref_trafos, trafos)
+        dv = [float(shift[p]) for p in pos]
+        bnd.update(shift_pu=dv, ext_vm_pu_snap=[float(net.ext_grid.at[e, "vm_pu"]) for e in ext])
+        for e, x in zip(ext, dv):
+            net.ext_grid.at[e, "vm_pu"] = float(net.ext_grid.at[e, "vm_pu"]) + x
+        bnd["ext_vm_pu"] = [float(net.ext_grid.at[e, "vm_pu"]) for e in ext]
+        bnd["tap_before"] = [int(net.trafo3w.at[t, "tap_pos"]) for t in trafos]
+        if taps == "relay":
+            bnd.update(_relay(net, trafos, snapshot["config"]))
+        bnd["tap_after"] = [int(net.trafo3w.at[t, "tap_pos"]) for t in trafos]
+    net.controller = net.controller.iloc[0:0]
     pv_and_slack = {int(b) for b in net.ext_grid.bus}
     lines = [int(li) for li in hv.line_indices
              if int(net.line.at[li, "from_bus"]) not in pv_and_slack
@@ -120,8 +152,42 @@ def layer_a_net(snapshot: Dict[str, Any], band: Optional[tuple] = None):
                 v_buses=[int(b) for b in hv.bus_indices], lines=lines,
                 band=band if band is not None else _band(snapshot))
     base_state(net, sets)
+    vm = net.res_bus.loc[sets.v_buses, "vm_pu"].astype(float)
+    acc = accept(net, sets, {s: float(net.res_sgen.at[s, "q_mvar"]) for s in sets.ibg}, sets.q_base)
+    bnd.update(vm_mon_min_base=float(vm.min()), vm_mon_max_base=float(vm.max()),
+               base_admissible=bool(acc["ok"]), base_reason=acc.get("reason", ""),
+               base_v_margin=acc.get("v_margin_min"), base_line_max=acc.get("line_loading_max"),
+               base_winding_max=acc.get("winding_loading_max"))
+    sets.boundary = bnd
+    if repro0 is not None:
+        return net, sets, repro0
     d = np.abs(sets.q_base - q_snap)
     return net, sets, (float(np.nanmax(d)) if np.isfinite(d).any() else float("nan"))
+
+
+def _relay(net, trafos: Sequence[int], cfg) -> Dict[str, Any]:
+    """The coupler tap relays re-settle once at the shifted boundary: only
+    coupler ``DiscreteTapControl`` (MV side, band ``oltc_init_v_target_pu`` +/-
+    ``coupler_relay_tol_pu``, as the runner's local mode sets them), one
+    ``run_control`` power flow, IBG Q at the captured outputs.  The captured
+    nets carry no coupler relays (OFO mode drops them), so they are created
+    here.  Returns the band and the MV voltages before and after."""
+    from pandapower.control import DiscreteTapControl
+    tol = getattr(cfg, "coupler_relay_tol_pu", None)
+    if tol is None:
+        raise ValueError("relay: config has no coupler_relay_tol_pu")
+    v0 = float(cfg.oltc_init_v_target_pu)
+    band = (v0 - float(tol), v0 + float(tol))
+    mv = [int(net.trafo3w.at[t, "mv_bus"]) for t in trafos]
+    net.controller = net.controller.iloc[0:0]
+    pp.runpp(net, calculate_voltage_angles=True)
+    vm_pre = [float(net.res_bus.at[b, "vm_pu"]) for b in mv]
+    for t in trafos:
+        DiscreteTapControl(net, element_index=int(t), vm_lower_pu=band[0], vm_upper_pu=band[1],
+                           side="mv", element="trafo3w")
+    pp.runpp(net, calculate_voltage_angles=True, run_control=True)
+    return dict(relay_band=list(band), vm_mv_pre_relay=vm_pre,
+                vm_mv_post_relay=[float(net.res_bus.at[b, "vm_pu"]) for b in mv])
 
 
 def base_state(net, sets: Sets) -> None:
@@ -311,14 +377,8 @@ def capability(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
                ref_trafos: Optional[Sequence[int]] = None) -> Dict[str, Any]:
     """All Layer A problems of one (variant) OP.  ``ref_trafos``: the reference
     coupler order, to name the kept transformers of a coupler variant."""
-    net, sets, repro = layer_a_net(snapshot)
-    env = envelope(net, sets)
-    g = orc.grid_from_net(net, sets.ibg)
-    chk = orc.check_model(net, g, sets.trafos, sets.lines)
-    if chk["balance_mva"] > MODEL_TOL_MVA or chk["iface_q_mvar"] > MODEL_TOL_MVA:
-        raise RuntimeError(f"{label}: OPF model does not reproduce the base power flow: {chk}")
-    positions = _positions(ref_trafos, sets.trafos)          # 0, 1, 2 = transformers 1, 2, 3
-    sp = starts(net, sets, env, g)
+    # positions 0, 1, 2 = transformers 1, 2, 3
+    net, sets, repro, env, g, chk, positions, sp = _setup(snapshot, label, ref_trafos)
     rows = []
     for pb in problems(len(sets.trafos)):
         hold = ({k: float(sets.q_base[k]) for k in range(len(sets.trafos)) if k != pb["j"]}
@@ -355,6 +415,7 @@ def capability(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
                   f"{row['wall_s']:.1f} s  binding {row['binding']} {row['reason'][:80]}", flush=True)
     return dict(label=label, repro_mvar=repro, model_check=chk, q_base=sets.q_base.tolist(),
                 p_base=sets.p_base.tolist(), band=list(sets.band), positions=positions,
+                boundary=sets.boundary,
                 envelope={int(k): list(v) for k, v in env.items()},
                 n_ibg_active=int(sum(1 for lo, hi in env.values() if hi - lo > 1e-6)),
                 starts=[n for n, _, _ in sp], rows=rows)
@@ -372,15 +433,8 @@ def e4(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
     in total (split free) and +/-E4_SINGLE_MVAR at one transformer (others
     held).  Value: RMS over the monitored buses of |V| - |V0| (1e-3 pu) and the
     largest single displacement; n/a if the change is not reachable."""
-    net, sets, repro = layer_a_net(snapshot)
-    env = envelope(net, sets)
-    g = orc.grid_from_net(net, sets.ibg)
-    chk = orc.check_model(net, g, sets.trafos, sets.lines)
-    if chk["balance_mva"] > MODEL_TOL_MVA or chk["iface_q_mvar"] > MODEL_TOL_MVA:
-        raise RuntimeError(f"{label}: OPF model does not reproduce the base power flow: {chk}")
-    positions = _positions(ref_trafos, sets.trafos)
+    net, sets, repro, env, g, chk, positions, sp = _setup(snapshot, label, ref_trafos)
     v0 = {int(g.lk[int(b)]): float(net.res_bus.at[b, "vm_pu"]) for b in sets.v_buses}
-    sp = starts(net, sets, env, g)
     n_t = len(sets.trafos)
     probs = [dict(j=None, sign=sg, total=float(sets.q_base.sum()) + sg * E4_TOTAL_MVAR, hold=None)
              for sg in (+1, -1)]
@@ -414,7 +468,7 @@ def e4(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
                   f"accepted {row['n_accepted']}/{row['n_starts']}", flush=True)
     return dict(label=label, repro_mvar=repro, model_check=chk, q_base=sets.q_base.tolist(),
                 band=list(sets.band), positions=positions, v0={int(k): v for k, v in v0.items()},
-                starts=[n for n, _, _ in sp], rows=rows)
+                boundary=sets.boundary, starts=[n for n, _, _ in sp], rows=rows)
 
 
 #: fractions of each extreme at which the voltage-displacement frontier is evaluated
@@ -424,7 +478,7 @@ REGION_ANGLES = 24
 
 
 def _setup(snapshot, label, ref_trafos):
-    net, sets, repro = layer_a_net(snapshot)
+    net, sets, repro = layer_a_net(snapshot, ref_trafos=ref_trafos)
     env = envelope(net, sets)
     g = orc.grid_from_net(net, sets.ibg)
     chk = orc.check_model(net, g, sets.trafos, sets.lines)
@@ -432,7 +486,25 @@ def _setup(snapshot, label, ref_trafos):
         raise RuntimeError(f"{label}: OPF model does not reproduce the base power flow: {chk}")
     positions = _positions(ref_trafos, sets.trafos)
     sp = starts(net, sets, env, g)
+    _zero_feasible(net, sets, env, g, sp)
     return net, sets, repro, env, g, chk, positions, sp
+
+
+def _zero_feasible(net, sets: Sets, env, g, sp) -> None:
+    """Whether the interface flows of the zero-request state (``q_base``) can
+    be held by an admissible state: true if the base itself is admissible,
+    else an OPF with every interface held at base (no objective).  The
+    capability is measured from ``q_base`` either way (K3-SWP2-B: an
+    inadmissible base is recorded, never replaced)."""
+    b = sets.boundary
+    if b.get("base_admissible", True):
+        b["zero_feasible"] = True
+        return
+    n_t = len(sets.trafos)
+    r = solve(net, sets, env, [0.0] * n_t, hold={k: float(sets.q_base[k]) for k in range(n_t)},
+              grid=g, start_points=sp)
+    b["zero_feasible"] = bool(r.get("converged"))
+    b["zero_feasible_reason"] = r.get("reason", "")
 
 
 def frontier(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
@@ -506,7 +578,7 @@ def region(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
                 print(f"  [{label}] region T{positions[a] + 1}-T{positions[b] + 1}: "
                       f"{sum(1 for x in rows[-n_angles:] if x['dqa'] is not None)}/{n_angles} directions", flush=True)
     return dict(label=label, repro_mvar=repro, model_check=chk, q_base=sets.q_base.tolist(),
-                positions=positions, rows=rows)
+                positions=positions, boundary=sets.boundary, rows=rows)
 
 
 #: directions of the 3-D capability body (Fibonacci points on the unit sphere)
@@ -551,7 +623,8 @@ def body(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
         print(f"  [{label}] body chunk {chunk}/{n_chunks}: "
               f"{sum(1 for x in rows if x['dq'] is not None)}/{len(rows)} directions", flush=True)
     return dict(label=label, repro_mvar=repro, model_check=chk, q_base=sets.q_base.tolist(),
-                positions=positions, n_dir=n_dir, chunk=chunk, n_chunks=n_chunks, rows=rows)
+                positions=positions, boundary=sets.boundary, n_dir=n_dir, chunk=chunk,
+                n_chunks=n_chunks, rows=rows)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:

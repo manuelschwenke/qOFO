@@ -11,6 +11,13 @@ flow (admissibility rule of ``metrics_sts``).  Zones are computed once on the
 W6 reference and used for all variants and windows.  The guard runs on every
 window before any problem is solved.  Resumable: finished tasks are skipped.
 
+Boundary blocks (K3-SWP2-B, docs/architecture/2026-11-13_ch11_k3_swp2_boundary_shift_plan.md):
+every task carries a block = shift of the source |V| at the coupler primaries
+(angles kept) x tap policy (``held`` | ``relay``), ``--blocks main`` by
+default; c+0.00:held is the fixed boundary of runs 0011-0019.  Task files
+``<variant>__<window>__<block>__<taps>.json``; zones stay those of the W6
+reference at zero shift.
+
   python -m experiments.ch_12_case3_sts_support.k3_swp2 --ops <0004>/ops.json --jobs 10 --tag T
   python -m experiments.ch_12_case3_sts_support.k3_swp2 --table <run dir>
 """
@@ -39,8 +46,71 @@ BODY_SET = ("ref", "Z0.5", "Z2", "split_conc", "dist_near", "dist_far")
 #: chunks of directions per variant and window (problem body), so that all workers are used
 BODY_CHUNKS = 4
 FEEDS = ["fig:case_sts:map", "tab:case_sts:sweep"]
+#: a run with a boundary block other than c+0.00:held (K3-SWP2-B)
+FEEDS_BSHIFT = ["fig:case_sts:boundary (planned)", "tab:case_sts:sweep"]
 WINDOWS = ("W6", "W2")
 ZONE_WINDOW = "W6"
+
+# --- boundary blocks (K3-SWP2-B, docs/architecture/2026-11-13_ch11_k3_swp2_boundary_shift_plan.md)
+#: common shift levels of the source |V| at the coupler primaries [pu] (test levels, not TS statistics)
+COMMON_SHIFTS_PU = (-0.02, -0.01, 0.0, 0.01, 0.02)
+ZERO_BLOCK = ("c+0.00", "held")
+#: variants whose boundary-relay check is run (plan § 1, --set relay)
+RELAY_SET = ("ref", "Q2", "Z0.5", "Z2", "split_conc", "dist_far")
+#: variants whose regions are computed across the blocks (plan § 1, --set bregion)
+BREGION_SET = ("ref", "Z0.5", "Z2", "split_conc", "dist_near", "dist_far", "T23_S")
+
+
+def _blocks() -> Dict[str, tuple]:
+    """Block name -> shift vector over the reference positions (transformers
+    1, 2, 3): the common levels (``k3_cost.shift_name``) and the unequal
+    patterns of K3-COST plus ``u3``, which completes the cyclic set."""
+    from experiments.ch_12_case3_sts_support.k3_cost import UNEQUAL_SHIFTS_PU, shift_name
+    out = {shift_name(dv): (float(dv),) * 3 for dv in COMMON_SHIFTS_PU}
+    out.update({k: tuple(float(x) for x in v) for k, v in UNEQUAL_SHIFTS_PU.items()})
+    out["u3"] = (0.0, -0.02, 0.02)
+    return out
+
+
+BLOCKS = _blocks()
+BLOCK_PRESETS = {"main": [(b, "held") for b in BLOCKS],
+                 "relay": [(b, "relay") for b, v in BLOCKS.items() if any(v)]}
+
+
+def parse_blocks(spec: str) -> List[tuple]:
+    """``main``, ``relay`` or a comma list ``<block>:<taps>``."""
+    if spec in BLOCK_PRESETS:
+        return list(BLOCK_PRESETS[spec])
+    out = []
+    for item in (s.strip() for s in spec.split(",") if s.strip()):
+        b, _, t = item.partition(":")
+        if b not in BLOCKS or t not in ("held", "relay") or (t == "relay" and not any(BLOCKS[b])):
+            raise ValueError(f"block {item!r}: <{'|'.join(BLOCKS)}>:<held|relay> (relay not at zero shift)")
+        out.append((b, t))
+    return out
+
+
+def is_unequal(block: str) -> bool:
+    return len(set(BLOCKS[block])) > 1
+
+
+def coupler_variant(variant: str) -> bool:
+    """A variant whose coupler set is not the reference three (two or four
+    couplers): an unequal shift vector has no unique mapping there."""
+    from experiments.ch_12_case3_sts_support import swp2_variants as v2
+    return any(e in ("couplers", "add_coupler") for e, _ in v2.ALL[variant]["edits"])
+
+
+def shift_map(block: str) -> Dict[int, float]:
+    """{reference position: dv}; a common block also covers an added fourth coupler."""
+    vec = BLOCKS[block]
+    if is_unequal(block):
+        return {k: v for k, v in enumerate(vec)}
+    return {k: vec[0] for k in range(4)}
+
+
+def shift_str(block: str) -> str:
+    return " ".join(f"{v:+.2f}" for v in BLOCKS[block])
 
 _SNAP: Dict[str, Any] = {}
 
@@ -52,7 +122,7 @@ def _snapshot(path: str):
     return _SNAP[path]
 
 
-def _task(variant: str, window: str, path: str, zones: Dict[int, int], out: str,
+def _task(variant: str, window: str, block: str, taps: str, path: str, zones: Dict[int, int], out: str,
           problem: str = "cap", chunk: Optional[int] = None) -> Dict[str, Any]:
     import warnings
     warnings.filterwarnings("ignore")
@@ -60,25 +130,37 @@ def _task(variant: str, window: str, path: str, zones: Dict[int, int], out: str,
     from experiments.ch_12_case3_sts_support import swp2_variants as v2
     t0 = time.perf_counter()
     snap = _snapshot(path)
-    f = Path(out) / _sub(problem) / _fname(variant, window, chunk)
+    f = Path(out) / _sub(problem) / _fname(variant, window, block, taps, chunk)
+    tag = dict(variant=variant, group=v2.ALL[variant]["group"], window=window, block=block,
+               taps=taps, shift_pu=list(BLOCKS[block]))
     try:
         var = v2.apply(snap, variant, zones)
+        var["boundary_shift_pu"] = shift_map(block)
+        var["boundary_taps"] = taps
         fn = dict(e4=ka.e4, frontier=ka.frontier, region=ka.region, body=ka.body).get(problem, ka.capability)
         kw = dict(chunk=chunk, n_chunks=BODY_CHUNKS) if problem == "body" else {}
-        res = fn(var, label=f"{variant}__{window}", verbose=False,
+        res = fn(var, label=f"{variant}__{window}__{block}__{taps}", verbose=False,
                  ref_trafos=[int(t) for t in snap["hv"].coupling_trafo_indices], **kw)
-        res.update(status="done", variant=variant, group=v2.ALL[variant]["group"], window=window)
+        res.update(status="done", **tag)
     except Exception as exc:  # noqa: BLE001 -- recorded as an outcome
-        res = dict(status="failed", variant=variant, group=v2.ALL[variant]["group"], window=window,
-                   error=f"{type(exc).__name__}: {str(exc)[:300]}")
+        res = dict(status="failed", error=f"{type(exc).__name__}: {str(exc)[:300]}", **tag)
     res["wall_s"] = time.perf_counter() - t0
     f.write_text(json.dumps(res, indent=1, default=float), encoding="utf-8")
     return dict(variant=variant if chunk is None else f"{variant}#{chunk}", window=window,
-                status=res["status"], wall_s=res["wall_s"], error=res.get("error"))
+                block=f"{block}:{taps}", status=res["status"], wall_s=res["wall_s"], error=res.get("error"))
 
 
-def _fname(variant: str, window: str, chunk: Optional[int] = None) -> str:
-    return f"{variant}__{window}.json" if chunk is None else f"{variant}__{window}__c{chunk}.json"
+def _fname(variant: str, window: str, block: str, taps: str, chunk: Optional[int] = None) -> str:
+    stem = f"{variant}__{window}__{block}__{taps}"
+    return f"{stem}.json" if chunk is None else f"{stem}__c{chunk}.json"
+
+
+def task_list(variants: Sequence[str], windows: Sequence[str], blocks: Sequence[tuple],
+              chunks: Sequence[Optional[int]] = (None,)) -> List[tuple]:
+    """(variant, window, block, taps, chunk); unequal blocks only for variants
+    with the three reference couplers (plan § 1)."""
+    return [(v, w, b, t, c) for w in windows for b, t in blocks for v in variants for c in chunks
+            if not (is_unequal(b) and coupler_variant(v))]
 
 
 def _sub(problem: str) -> str:
@@ -87,7 +169,7 @@ def _sub(problem: str) -> str:
 
 
 def simulate(out: Path, ops: Dict[str, Any], variants: Sequence[str], windows: Sequence[str],
-             jobs: int, problem: str = "cap") -> Dict[str, int]:
+             jobs: int, problem: str = "cap", blocks: Sequence[tuple] = (ZERO_BLOCK,)) -> Dict[str, int]:
     from experiments.ch_12_case3_sts_support import swp2_variants as v2
     (out / _sub(problem)).mkdir(parents=True, exist_ok=True)
     zfile = out / "zones.json"
@@ -100,23 +182,25 @@ def simulate(out: Path, ops: Dict[str, Any], variants: Sequence[str], windows: S
         v2.guard(_snapshot(ops[w]["path"]), zones, variants)
     print(f"guard: {len(variants)} variants x {len(windows)} windows controlled; zones {zones}", flush=True)
     chunks = list(range(BODY_CHUNKS)) if problem == "body" else [None]
-    tasks = [(v, w, c) for w in windows for v in variants for c in chunks
-             if not (out / _sub(problem) / _fname(v, w, c)).exists()]
-    print(f"{len(tasks)} tasks, {jobs} workers", flush=True)
+    every = task_list(variants, windows, blocks, chunks)
+    tasks = [t for t in every if not (out / _sub(problem) / _fname(*t)).exists()]
+    print(f"{len(tasks)} tasks ({len(every)} in the design, {len(blocks)} blocks), {jobs} workers", flush=True)
     counts: Dict[str, int] = {}
     if jobs <= 1:
-        results = (_task(v, w, ops[w]["path"], zones, str(out), problem, c) for v, w, c in tasks)
+        results = (_task(v, w, b, t, ops[w]["path"], zones, str(out), problem, c) for v, w, b, t, c in tasks)
         for r in results:
             counts[r["status"]] = counts.get(r["status"], 0) + 1
-            print(f"  {r['variant']}__{r['window']}: {r['status']} {r['wall_s']:.0f} s {r['error'] or ''}", flush=True)
+            print(f"  {r['variant']}__{r['window']}__{r['block']}: {r['status']} {r['wall_s']:.0f} s "
+                  f"{r['error'] or ''}", flush=True)
         return counts
     with ProcessPoolExecutor(max_workers=jobs) as ex:
-        futs = [ex.submit(_task, v, w, ops[w]["path"], zones, str(out), problem, c) for v, w, c in tasks]
+        futs = [ex.submit(_task, v, w, b, t, ops[w]["path"], zones, str(out), problem, c)
+                for v, w, b, t, c in tasks]
         for k, fu in enumerate(as_completed(futs), 1):
             r = fu.result()
             counts[r["status"]] = counts.get(r["status"], 0) + 1
-            print(f"  [{k}/{len(tasks)}] {r['variant']}__{r['window']}: {r['status']} {r['wall_s']:.0f} s "
-                  f"{r['error'] or ''}", flush=True)
+            print(f"  [{k}/{len(tasks)}] {r['variant']}__{r['window']}__{r['block']}: {r['status']} "
+                  f"{r['wall_s']:.0f} s {r['error'] or ''}", flush=True)
     return counts
 
 
@@ -135,18 +219,44 @@ def _bind_class(binding: Optional[Sequence[str]]) -> str:
     return "+".join(kinds) or "none"
 
 
+def _head(d: Dict[str, Any]) -> Dict[str, Any]:
+    """Leading table columns of one task record: variant, window and the
+    boundary block.  A record of a run before K3-SWP2-B has no block: it is the
+    zero shift with taps held."""
+    block, taps = d.get("block", ZERO_BLOCK[0]), d.get("taps", ZERO_BLOCK[1])
+    b = d.get("boundary") or {}
+    return dict(variant=d["variant"], group=d["group"], window=d["window"], block=block,
+                shift_pu=" ".join(f"{v:+.2f}" for v in d.get("shift_pu", BLOCKS.get(block, ()))),
+                taps=taps, base_admissible=b.get("base_admissible"), zero_feasible=b.get("zero_feasible"),
+                vm_mon_min_base=b.get("vm_mon_min_base"), vm_mon_max_base=b.get("vm_mon_max_base"))
+
+
+def _ratios(rows: List[Dict[str, Any]], key, val: str) -> None:
+    """``over_ref``: to ref at the same window, block and taps; ``over_c0``: to
+    the same variant and window at c+0.00:held."""
+    ok = [r for r in rows if r["kind"] != "failed"]
+    ref = {(r["window"], r["block"], r["taps"]) + key(r): r[val] for r in ok if r["variant"] == "ref"}
+    c0 = {(r["variant"], r["window"]) + key(r): r[val] for r in ok if (r["block"], r["taps"]) == ZERO_BLOCK}
+    for r in ok:
+        r0 = ref.get((r["window"], r["block"], r["taps"]) + key(r))
+        z0 = c0.get((r["variant"], r["window"]) + key(r))
+        r["ref_value"] = r0
+        r["over_ref"] = r[val] / r0 if r0 not in (None, 0) and r[val] is not None else None
+        r["c0_value"] = z0
+        r["over_c0"] = r[val] / z0 if z0 not in (None, 0) and r[val] is not None else None
+
+
 def tables(out: Path, sub: str = "cap") -> List[Dict[str, Any]]:
-    """One row per (variant, window, problem): value, binding class, ratio to ref
-    (from ``sub``: cap/ or cap_frontier/, whose records carry the same rows)."""
+    """One row per (variant, window, block, problem): value, binding class,
+    ratios (from ``sub``: cap/ or cap_frontier/, whose records carry the same rows)."""
     rows = []
     for f in sorted((out / sub).glob("*.json")):
         d = json.loads(f.read_text("utf-8"))
         if d.get("status") != "done":
-            rows.append(dict(variant=d["variant"], group=d["group"], window=d["window"], kind="failed",
-                             error=d.get("error")))
+            rows.append(dict(_head(d), kind="failed", error=d.get("error")))
             continue
         for r in d["rows"]:
-            rows.append(dict(variant=d["variant"], group=d["group"], window=d["window"], kind=r["kind"],
+            rows.append(dict(_head(d), kind=r["kind"],
                              sign=r["sign"], transformer=r["transformer"], value=r["value"],
                              n_accepted=r["n_accepted"], n_starts=r["n_starts"], spread=r["spread"],
                              binding_class=_bind_class(r["binding"]),
@@ -154,15 +264,9 @@ def tables(out: Path, sub: str = "cap") -> List[Dict[str, Any]]:
                              winding_max=(r["accept"] or {}).get("winding_loading_max"),
                              line_max=(r["accept"] or {}).get("line_loading_max"),
                              v_margin=(r["accept"] or {}).get("v_margin_min"),
+                             vm_ext_dev=r.get("vm_ext_dev"),
                              reason=r["reason"], n_ibg_active=d["n_ibg_active"]))
-    ref = {(r["window"], r["kind"], r["sign"], r["transformer"]): r["value"]
-           for r in rows if r.get("variant") == "ref" and r["kind"] != "failed"}
-    for r in rows:
-        if r["kind"] == "failed":
-            continue
-        r0 = ref.get((r["window"], r["kind"], r["sign"], r["transformer"]))
-        r["ref_value"] = r0
-        r["over_ref"] = (r["value"] / r0 if r0 not in (None, 0) and r["value"] is not None else None)
+    _ratios(rows, lambda r: (r["kind"], r["sign"], r["transformer"]), "value")
     return rows
 
 
@@ -173,21 +277,14 @@ def write_table_e4(out: Path) -> Path:
     for f in sorted((out / "cap_e4").glob("*.json")):
         d = json.loads(f.read_text("utf-8"))
         if d.get("status") != "done":
-            rows.append(dict(variant=d["variant"], group=d["group"], window=d["window"], kind="failed",
-                             error=d.get("error")))
+            rows.append(dict(_head(d), kind="failed", error=d.get("error")))
             continue
         for r in d["rows"]:
-            rows.append(dict(variant=d["variant"], group=d["group"], window=d["window"], kind="E4",
+            rows.append(dict(_head(d), kind="E4",
                              transformer=r["transformer"], amount=r["amount"], rms_e3pu=r["rms_e3pu"],
                              max_e3pu=r["max_e3pu"], n_accepted=r["n_accepted"], n_starts=r["n_starts"],
                              binding_class=_bind_class(r["binding"]), reason=r["reason"]))
-    ref = {(r["window"], r["transformer"], r["amount"]): r["rms_e3pu"] for r in rows
-           if r.get("variant") == "ref" and r["kind"] == "E4"}
-    for r in rows:
-        if r["kind"] != "E4":
-            continue
-        r0 = ref.get((r["window"], r["transformer"], r["amount"]))
-        r["over_ref"] = (r["rms_e3pu"] / r0 if r0 not in (None, 0) and r["rms_e3pu"] is not None else None)
+    _ratios(rows, lambda r: (r["transformer"], r["amount"]), "rms_e3pu")
     keys: List[str] = []
     for r in rows:
         keys += [k for k in r if k not in keys]
@@ -210,7 +307,7 @@ def write_table_frontier(out: Path) -> Path:
         if d.get("status") != "done":
             continue
         for r in d["frontier"]:
-            rows.append(dict(variant=d["variant"], group=d["group"], window=d["window"], kind=r["kind"],
+            rows.append(dict(_head(d), kind=r["kind"],
                              sign=r["sign"], transformer=r["transformer"], fraction=r["fraction"],
                              amount=r["amount"], rms_e3pu=r["rms_e3pu"], max_e3pu=r["max_e3pu"],
                              n_accepted=r["n_accepted"], binding_class=_bind_class(r["binding"]),
@@ -227,7 +324,7 @@ def write_table_region(out: Path) -> Path:
         if d.get("status") != "done":
             continue
         for r in d["rows"]:
-            rows.append(dict(variant=d["variant"], group=d["group"], window=d["window"], ta=r["ta"], tb=r["tb"],
+            rows.append(dict(_head(d), ta=r["ta"], tb=r["tb"],
                              angle_deg=r["angle_deg"], dqa=r["dqa"], dqb=r["dqb"], n_accepted=r["n_accepted"],
                              binding_class=_bind_class(r["binding"]), reason=r["reason"]))
     return _write(out / "swp2_region.csv", rows)
@@ -272,11 +369,11 @@ def write_table_body(out: Path) -> Path:
             continue
         for r in d["rows"]:
             dq = r["dq"] or [None] * 3
-            rows.append(dict(variant=d["variant"], group=d["group"], window=d["window"], i=r["i"],
+            rows.append(dict(_head(d), i=r["i"],
                              cx=r["d"][0], cy=r["d"][1], cz=r["d"][2], dq1=dq[0], dq2=dq[1], dq3=dq[2],
                              n_accepted=r["n_accepted"], binding_class=_bind_class(r["binding"]),
                              binding=";".join(r["binding"] or []), reason=r["reason"]))
-    rows.sort(key=lambda r: (r["variant"], r["window"], r["i"]))
+    rows.sort(key=lambda r: (r["variant"], r["window"], r["block"], r["taps"], r["i"]))
     return _write(out / "swp2_body.csv", rows)
 
 
@@ -300,9 +397,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                     help="cap: E1-E3; e4: minimum voltage displacement (design D-a amounts); "
                          "frontier: E1-E3 and d_V at 25-100 %% of each extreme; region: 2-D capability "
                          "regions of every transformer pair")
-    ap.add_argument("--set", default="main", choices=("main", "new", "grid", "region", "body"),
+    ap.add_argument("--set", default="main", choices=("main", "new", "grid", "region", "body", "relay", "bregion"),
                     help="variant set: main (registry), new (added 2026-11-13), grid (impedance x Q "
-                         "range), region (subset for the 2-D regions)")
+                         "range), region (subset for the 2-D regions), relay / bregion (K3-SWP2-B)")
+    ap.add_argument("--blocks", default="main",
+                    help="boundary blocks: main (8 blocks, taps held), relay (7 non-zero blocks, coupler "
+                         "relays re-settle), or <block>:<taps>,... (with --dev-out only)")
     a = ap.parse_args(argv)
     if a.table is not None:
         _writer(a.problem)(a.table)
@@ -314,7 +414,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ops = resolve_paths(json.loads(a.ops.read_text(encoding="utf-8")), a.ops)
     windows = [w.strip() for w in a.windows.split(",") if w.strip()]
     sets_ = dict(main=list(v2.VARIANTS), new=list(v2.NEW_2026_11_13), grid=list(v2.GRID),
-                 region=list(REGION_SET), body=list(BODY_SET))
+                 region=list(REGION_SET), body=list(BODY_SET), relay=list(RELAY_SET),
+                 bregion=list(BREGION_SET))
     variants = [v.strip() for v in a.variants.split(",") if v.strip()] or sets_[a.set]
     unknown = sorted(set(variants) - set(v2.ALL))
     if unknown:
@@ -323,6 +424,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         windows = ["W6"]                                 # the body is computed at W6 only
     if a.dev_out is None and (a.variants or (tuple(windows) != WINDOWS and a.problem != "body")):
         ap.error("--variants/--windows only with --dev-out")
+    if a.dev_out is None and a.blocks not in BLOCK_PRESETS:
+        ap.error("a --blocks list only with --dev-out")
+    try:
+        blocks = parse_blocks(a.blocks)
+    except ValueError as exc:
+        ap.error(str(exc))
 
     def _go(out: Path) -> Dict[str, int]:
         (out / "ops.json").write_text(json.dumps({w: ops[w] for w in windows}, indent=1, default=str),
@@ -331,7 +438,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             {n: dict(v, edits=[[e, kw] for e, kw in v["edits"]],
                      fields=sorted(f"{t}.{c}" for t, c in v2.allowed_fields(n)))
              for n, v in v2.ALL.items() if n in variants}, indent=1, default=list), encoding="utf-8")
-        counts = simulate(out, ops, variants, windows, a.jobs, a.problem)
+        counts = simulate(out, ops, variants, windows, a.jobs, a.problem, blocks)
         _writer(a.problem)(out)
         return counts
 
@@ -343,8 +450,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     from experiments.thesis_runs import start_thesis_run
     from experiments.ch_12_case3_sts_support import k3_swp2_cap as ka, opf_rect as orc
     snap = _snapshot(ops[windows[0]]["path"])
+    bshift = list(blocks) != [ZERO_BLOCK]
     with start_thesis_run(
-            __file__, target=TARGET, feeds=FEEDS, config=snap["config"], paramset=_v.PARAMSET,
+            __file__, target=TARGET, feeds=FEEDS_BSHIFT if bshift else FEEDS, config=snap["config"],
+            paramset=_v.PARAMSET,
             parameters={
                 "sts": snap["sts_id"], "ops": {w: ops[w].get("start") for w in windows},
                 "layer": "A: network capability by AC-OPF, no controller" + (
@@ -364,13 +473,21 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                                      edits=[[e, kw] for e, kw in v["edits"]])
                              for n, v in v2.ALL.items() if n in variants},
                 "set": a.set,
-                "zones": f"1-Mvar injection probes on the {ZONE_WINDOW} reference",
+                "blocks": {f"{b}:{t}": dict(shift_pu=list(BLOCKS[b]), taps=t) for b, t in blocks},
+                "shift": "source |V| at the coupler primaries, angles kept, entry j = reference "
+                         "transformer j; a common block also shifts an added fourth coupler; unequal "
+                         "blocks only for variants with the three reference couplers",
+                "relay": "coupler DiscreteTapControls only (MV side, band oltc_init_v_target_pu +/- "
+                         "coupler_relay_tol_pu, created on the isolated net), one run_control power "
+                         "flow with IBG Q at the captured outputs, then held",
+                "zones": f"1-Mvar injection probes on the {ZONE_WINDOW} reference at zero shift",
                 "s_base_mva": orc.S_BASE, "jobs": a.jobs, "host": socket.gethostname()},
             time_series="2 captured anchors W6, W2 (run 0004), profiles held (fixed boundary)",
             note=a.note, tag=a.tag, resume=a.run_dir) as run:
         counts = _go(run.root)
-        run.describe_output(f"{_sub(a.problem)}/", "<variant>__<window>.json: Layer A problems, every "
-                            "start, accepted optimum, binding limits, acceptance power flow")
+        run.describe_output(f"{_sub(a.problem)}/", "<variant>__<window>__<block>__<taps>.json: Layer A "
+                            "problems, every start, accepted optimum, binding limits, acceptance power "
+                            "flow, boundary block and zero-request state")
         run.describe_output("zones.json", "STS bus -> coupler position (transformer zone)")
         run.describe_output("variants.json", "variant registry (swp2_variants.VARIANTS)")
         run.describe_output(dict(e4="swp2_e4.csv", frontier="swp2_frontier.csv, swp2_capability.csv",

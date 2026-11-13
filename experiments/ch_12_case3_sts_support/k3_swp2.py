@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Optional, Sequence
 TARGET = "ch:case_sts:sweep"
 #: variants whose 2-D capability regions are computed (W6)
 REGION_SET = ("ref", "Z0.5", "Z2", "X0.5", "X2", "Q0.5", "Q2", "split_bal", "split_conc", "split_conc_T1",
-              "split_conc_T3", "dist_near", "dist_far", "T23_S", "T1234_U")
+              "split_conc_T3", "dist_near", "dist_far", "T23_S", "T1234_U", "T23_U", "T1234_S")
 FEEDS = ["fig:case_sts:map", "tab:case_sts:sweep"]
 WINDOWS = ("W6", "W2")
 ZONE_WINDOW = "W6"

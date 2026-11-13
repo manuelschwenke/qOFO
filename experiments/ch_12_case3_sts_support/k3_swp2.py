@@ -34,6 +34,10 @@ TARGET = "ch:case_sts:sweep"
 #: variants whose 2-D capability regions are computed (W6)
 REGION_SET = ("ref", "Z0.5", "Z2", "X0.5", "X2", "Q0.5", "Q2", "split_bal", "split_conc", "split_conc_T1",
               "split_conc_T3", "dist_near", "dist_far", "T23_S", "T1234_U", "T23_U", "T1234_S")
+#: variants whose 3-D capability body is computed (W6; author 2026-11-13: reference and five)
+BODY_SET = ("ref", "Z0.5", "Z2", "split_conc", "dist_near", "dist_far")
+#: chunks of directions per variant and window (problem body), so that all workers are used
+BODY_CHUNKS = 4
 FEEDS = ["fig:case_sts:map", "tab:case_sts:sweep"]
 WINDOWS = ("W6", "W2")
 ZONE_WINDOW = "W6"
@@ -49,31 +53,37 @@ def _snapshot(path: str):
 
 
 def _task(variant: str, window: str, path: str, zones: Dict[int, int], out: str,
-          problem: str = "cap") -> Dict[str, Any]:
+          problem: str = "cap", chunk: Optional[int] = None) -> Dict[str, Any]:
     import warnings
     warnings.filterwarnings("ignore")
     from experiments.ch_12_case3_sts_support import k3_swp2_cap as ka
     from experiments.ch_12_case3_sts_support import swp2_variants as v2
     t0 = time.perf_counter()
     snap = _snapshot(path)
-    f = Path(out) / _sub(problem) / f"{variant}__{window}.json"
+    f = Path(out) / _sub(problem) / _fname(variant, window, chunk)
     try:
         var = v2.apply(snap, variant, zones)
-        fn = dict(e4=ka.e4, frontier=ka.frontier, region=ka.region).get(problem, ka.capability)
+        fn = dict(e4=ka.e4, frontier=ka.frontier, region=ka.region, body=ka.body).get(problem, ka.capability)
+        kw = dict(chunk=chunk, n_chunks=BODY_CHUNKS) if problem == "body" else {}
         res = fn(var, label=f"{variant}__{window}", verbose=False,
-                 ref_trafos=[int(t) for t in snap["hv"].coupling_trafo_indices])
+                 ref_trafos=[int(t) for t in snap["hv"].coupling_trafo_indices], **kw)
         res.update(status="done", variant=variant, group=v2.ALL[variant]["group"], window=window)
     except Exception as exc:  # noqa: BLE001 -- recorded as an outcome
         res = dict(status="failed", variant=variant, group=v2.ALL[variant]["group"], window=window,
                    error=f"{type(exc).__name__}: {str(exc)[:300]}")
     res["wall_s"] = time.perf_counter() - t0
     f.write_text(json.dumps(res, indent=1, default=float), encoding="utf-8")
-    return dict(variant=variant, window=window, status=res["status"], wall_s=res["wall_s"],
-                error=res.get("error"))
+    return dict(variant=variant if chunk is None else f"{variant}#{chunk}", window=window,
+                status=res["status"], wall_s=res["wall_s"], error=res.get("error"))
+
+
+def _fname(variant: str, window: str, chunk: Optional[int] = None) -> str:
+    return f"{variant}__{window}.json" if chunk is None else f"{variant}__{window}__c{chunk}.json"
 
 
 def _sub(problem: str) -> str:
-    return {"e4": "cap_e4", "frontier": "cap_frontier", "region": "cap_region"}.get(problem, "cap")
+    return {"e4": "cap_e4", "frontier": "cap_frontier", "region": "cap_region",
+            "body": "cap_body"}.get(problem, "cap")
 
 
 def simulate(out: Path, ops: Dict[str, Any], variants: Sequence[str], windows: Sequence[str],
@@ -89,18 +99,19 @@ def simulate(out: Path, ops: Dict[str, Any], variants: Sequence[str], windows: S
     for w in windows:                                    # guard before anything is solved
         v2.guard(_snapshot(ops[w]["path"]), zones, variants)
     print(f"guard: {len(variants)} variants x {len(windows)} windows controlled; zones {zones}", flush=True)
-    tasks = [(v, w) for w in windows for v in variants
-             if not (out / _sub(problem) / f"{v}__{w}.json").exists()]
+    chunks = list(range(BODY_CHUNKS)) if problem == "body" else [None]
+    tasks = [(v, w, c) for w in windows for v in variants for c in chunks
+             if not (out / _sub(problem) / _fname(v, w, c)).exists()]
     print(f"{len(tasks)} tasks, {jobs} workers", flush=True)
     counts: Dict[str, int] = {}
     if jobs <= 1:
-        results = (_task(v, w, ops[w]["path"], zones, str(out), problem) for v, w in tasks)
+        results = (_task(v, w, ops[w]["path"], zones, str(out), problem, c) for v, w, c in tasks)
         for r in results:
             counts[r["status"]] = counts.get(r["status"], 0) + 1
             print(f"  {r['variant']}__{r['window']}: {r['status']} {r['wall_s']:.0f} s {r['error'] or ''}", flush=True)
         return counts
     with ProcessPoolExecutor(max_workers=jobs) as ex:
-        futs = [ex.submit(_task, v, w, ops[w]["path"], zones, str(out), problem) for v, w in tasks]
+        futs = [ex.submit(_task, v, w, ops[w]["path"], zones, str(out), problem, c) for v, w, c in tasks]
         for k, fu in enumerate(as_completed(futs), 1):
             r = fu.result()
             counts[r["status"]] = counts.get(r["status"], 0) + 1
@@ -251,9 +262,27 @@ def write_table(out: Path, sub: str = "cap") -> Path:
     return f
 
 
+def write_table_body(out: Path) -> Path:
+    """One row per (variant, window, direction): the support point of the 3-D
+    capability body of transformers 1-3 (swp2_body.csv)."""
+    rows = []
+    for f in sorted((out / "cap_body").glob("*.json")):
+        d = json.loads(f.read_text("utf-8"))
+        if d.get("status") != "done":
+            continue
+        for r in d["rows"]:
+            dq = r["dq"] or [None] * 3
+            rows.append(dict(variant=d["variant"], group=d["group"], window=d["window"], i=r["i"],
+                             cx=r["d"][0], cy=r["d"][1], cz=r["d"][2], dq1=dq[0], dq2=dq[1], dq3=dq[2],
+                             n_accepted=r["n_accepted"], binding_class=_bind_class(r["binding"]),
+                             binding=";".join(r["binding"] or []), reason=r["reason"]))
+    rows.sort(key=lambda r: (r["variant"], r["window"], r["i"]))
+    return _write(out / "swp2_body.csv", rows)
+
+
 def _writer(problem: str):
-    return dict(e4=write_table_e4, frontier=write_table_frontier, region=write_table_region).get(
-        problem, write_table)
+    return dict(e4=write_table_e4, frontier=write_table_frontier, region=write_table_region,
+                body=write_table_body).get(problem, write_table)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
@@ -267,11 +296,11 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--note", default="")
     ap.add_argument("--tag", default=None)
     ap.add_argument("--table", type=Path, default=None, help="write swp2_capability.csv; no solving")
-    ap.add_argument("--problem", default="cap", choices=("cap", "e4", "frontier", "region"),
+    ap.add_argument("--problem", default="cap", choices=("cap", "e4", "frontier", "region", "body"),
                     help="cap: E1-E3; e4: minimum voltage displacement (design D-a amounts); "
                          "frontier: E1-E3 and d_V at 25-100 %% of each extreme; region: 2-D capability "
                          "regions of every transformer pair")
-    ap.add_argument("--set", default="main", choices=("main", "new", "grid", "region"),
+    ap.add_argument("--set", default="main", choices=("main", "new", "grid", "region", "body"),
                     help="variant set: main (registry), new (added 2026-11-13), grid (impedance x Q "
                          "range), region (subset for the 2-D regions)")
     a = ap.parse_args(argv)
@@ -285,12 +314,14 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ops = resolve_paths(json.loads(a.ops.read_text(encoding="utf-8")), a.ops)
     windows = [w.strip() for w in a.windows.split(",") if w.strip()]
     sets_ = dict(main=list(v2.VARIANTS), new=list(v2.NEW_2026_11_13), grid=list(v2.GRID),
-                 region=list(REGION_SET))
+                 region=list(REGION_SET), body=list(BODY_SET))
     variants = [v.strip() for v in a.variants.split(",") if v.strip()] or sets_[a.set]
     unknown = sorted(set(variants) - set(v2.ALL))
     if unknown:
         ap.error(f"unknown variants {unknown}")
-    if a.dev_out is None and (a.variants or tuple(windows) != WINDOWS):
+    if a.problem == "body" and a.windows == ",".join(WINDOWS):
+        windows = ["W6"]                                 # the body is computed at W6 only
+    if a.dev_out is None and (a.variants or (tuple(windows) != WINDOWS and a.problem != "body")):
         ap.error("--variants/--windows only with --dev-out")
 
     def _go(out: Path) -> Dict[str, int]:
@@ -343,7 +374,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         run.describe_output("zones.json", "STS bus -> coupler position (transformer zone)")
         run.describe_output("variants.json", "variant registry (swp2_variants.VARIANTS)")
         run.describe_output(dict(e4="swp2_e4.csv", frontier="swp2_frontier.csv, swp2_capability.csv",
-                                 region="swp2_region.csv").get(a.problem, "swp2_capability.csv"),
+                                 region="swp2_region.csv", body="swp2_body.csv").get(
+                                     a.problem, "swp2_capability.csv"),
                             "one row per variant, window and problem")
         print("done:", counts)
 

@@ -509,6 +509,51 @@ def region(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
                 positions=positions, rows=rows)
 
 
+#: directions of the 3-D capability body (Fibonacci points on the unit sphere)
+BODY_DIRECTIONS = 192
+
+
+def body_directions(n: int = BODY_DIRECTIONS) -> np.ndarray:
+    """``n`` nearly uniform unit vectors (Fibonacci sphere), rows (x, y, z)."""
+    i = np.arange(n) + 0.5
+    z = 1.0 - 2.0 * i / n
+    r = np.sqrt(1.0 - z * z)
+    phi = np.pi * (3.0 - np.sqrt(5.0)) * i
+    return np.c_[r * np.cos(phi), r * np.sin(phi), z]
+
+
+def body(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
+         ref_trafos: Optional[Sequence[int]] = None, n_dir: int = BODY_DIRECTIONS,
+         chunk: int = 0, n_chunks: int = 1) -> Dict[str, Any]:
+    """3-D capability body of transformers 1-3 (reference numbering): for each
+    direction c, the extreme point of the change (dQ1, dQ2, dQ3) along c, with
+    no transformer held except an added fourth one.  Directions i with
+    i % n_chunks == chunk only, so that one variant can be spread over workers.
+    The support points span the body; its cuts at dQ_k = 0 are the 2-D regions,
+    its projections the sets that the CAIR box should be compared with."""
+    net, sets, repro, env, g, chk, positions, sp = _setup(snapshot, label, ref_trafos)
+    n_t = len(sets.trafos)
+    own = [positions.index(k) for k in range(3)]         # local index of transformers 1, 2, 3
+    hold = {k: float(sets.q_base[k]) for k in range(n_t) if k not in own}
+    D = body_directions(n_dir)
+    rows = []
+    for i in range(chunk, n_dir, n_chunks):
+        cost = [0.0] * n_t
+        for j, k in enumerate(own):
+            cost[k] = -float(D[i, j])
+        r = solve(net, sets, env, cost, hold=hold or None, grid=g, start_points=sp)
+        dq = (np.asarray(r["q_iface"]) - sets.q_base) if r.get("converged") else None
+        rows.append(dict(i=i, d=D[i].tolist(), dq=None if dq is None else [float(dq[k]) for k in own],
+                         dq_all=None if dq is None else dq.tolist(), binding=r.get("binding"),
+                         n_accepted=sum(1 for t in r["starts"] if t.get("accepted")),
+                         reason=r.get("reason", "")))
+    if verbose:
+        print(f"  [{label}] body chunk {chunk}/{n_chunks}: "
+              f"{sum(1 for x in rows if x['dq'] is not None)}/{len(rows)} directions", flush=True)
+    return dict(label=label, repro_mvar=repro, model_check=chk, q_base=sets.q_base.tolist(),
+                positions=positions, n_dir=n_dir, chunk=chunk, n_chunks=n_chunks, rows=rows)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--op", type=Path, action="append", required=True,

@@ -124,10 +124,11 @@ def _bind_class(binding: Optional[Sequence[str]]) -> str:
     return "+".join(kinds) or "none"
 
 
-def tables(out: Path) -> List[Dict[str, Any]]:
-    """One row per (variant, window, problem): value, binding class, ratio to ref."""
+def tables(out: Path, sub: str = "cap") -> List[Dict[str, Any]]:
+    """One row per (variant, window, problem): value, binding class, ratio to ref
+    (from ``sub``: cap/ or cap_frontier/, whose records carry the same rows)."""
     rows = []
-    for f in sorted((out / "cap").glob("*.json")):
+    for f in sorted((out / sub).glob("*.json")):
         d = json.loads(f.read_text("utf-8"))
         if d.get("status") != "done":
             rows.append(dict(variant=d["variant"], group=d["group"], window=d["window"], kind="failed",
@@ -188,8 +189,56 @@ def write_table_e4(out: Path) -> Path:
     return f
 
 
-def write_table(out: Path) -> Path:
-    rows = tables(out)
+def write_table_frontier(out: Path) -> Path:
+    """Capability table (swp2_capability.csv) and one row per (variant, window,
+    direction, fraction) of the voltage-displacement frontier (swp2_frontier.csv)."""
+    write_table(out, sub="cap_frontier")
+    rows = []
+    for f in sorted((out / "cap_frontier").glob("*.json")):
+        d = json.loads(f.read_text("utf-8"))
+        if d.get("status") != "done":
+            continue
+        for r in d["frontier"]:
+            rows.append(dict(variant=d["variant"], group=d["group"], window=d["window"], kind=r["kind"],
+                             sign=r["sign"], transformer=r["transformer"], fraction=r["fraction"],
+                             amount=r["amount"], rms_e3pu=r["rms_e3pu"], max_e3pu=r["max_e3pu"],
+                             n_accepted=r["n_accepted"], binding_class=_bind_class(r["binding"]),
+                             reason=r["reason"]))
+    return _write(out / "swp2_frontier.csv", rows)
+
+
+def write_table_region(out: Path) -> Path:
+    """One row per (variant, window, transformer pair, direction): the support
+    point of the 2-D capability region (swp2_region.csv)."""
+    rows = []
+    for f in sorted((out / "cap_region").glob("*.json")):
+        d = json.loads(f.read_text("utf-8"))
+        if d.get("status") != "done":
+            continue
+        for r in d["rows"]:
+            rows.append(dict(variant=d["variant"], group=d["group"], window=d["window"], ta=r["ta"], tb=r["tb"],
+                             angle_deg=r["angle_deg"], dqa=r["dqa"], dqb=r["dqb"], n_accepted=r["n_accepted"],
+                             binding_class=_bind_class(r["binding"]), reason=r["reason"]))
+    return _write(out / "swp2_region.csv", rows)
+
+
+def _write(f: Path, rows: List[Dict[str, Any]]) -> Path:
+    keys: List[str] = []
+    for r in rows:
+        keys += [k for k in r if k not in keys]
+    with open(f, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=keys)
+        w.writeheader()
+        w.writerows(rows)
+    print(f"wrote {f} ({len(rows)} rows)")
+    return f
+
+
+WRITERS = {}
+
+
+def write_table(out: Path, sub: str = "cap") -> Path:
+    rows = tables(out, sub)
     keys: List[str] = []
     for r in rows:
         keys += [k for k in r if k not in keys]
@@ -200,6 +249,11 @@ def write_table(out: Path) -> Path:
         w.writerows(rows)
     print(f"wrote {f} ({len(rows)} rows)")
     return f
+
+
+def _writer(problem: str):
+    return dict(e4=write_table_e4, frontier=write_table_frontier, region=write_table_region).get(
+        problem, write_table)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
@@ -222,7 +276,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                          "range), region (subset for the 2-D regions)")
     a = ap.parse_args(argv)
     if a.table is not None:
-        (write_table_e4 if a.problem == "e4" else write_table)(a.table)
+        _writer(a.problem)(a.table)
         return
     if a.ops is None:
         ap.error("--ops is required")
@@ -247,7 +301,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                      fields=sorted(f"{t}.{c}" for t, c in v2.allowed_fields(n)))
              for n, v in v2.ALL.items() if n in variants}, indent=1, default=list), encoding="utf-8")
         counts = simulate(out, ops, variants, windows, a.jobs, a.problem)
-        (write_table_e4 if a.problem == "e4" else write_table)(out)
+        _writer(a.problem)(out)
         return counts
 
     if a.dev_out is not None:
@@ -288,7 +342,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                             "start, accepted optimum, binding limits, acceptance power flow")
         run.describe_output("zones.json", "STS bus -> coupler position (transformer zone)")
         run.describe_output("variants.json", "variant registry (swp2_variants.VARIANTS)")
-        run.describe_output("swp2_e4.csv" if a.problem == "e4" else "swp2_capability.csv",
+        run.describe_output(dict(e4="swp2_e4.csv", frontier="swp2_frontier.csv, swp2_capability.csv",
+                                 region="swp2_region.csv").get(a.problem, "swp2_capability.csv"),
                             "one row per variant, window and problem")
         print("done:", counts)
 

@@ -98,7 +98,8 @@ def layer_a_net(snapshot: Dict[str, Any], band: Optional[tuple] = None):
     hv = snapshot["hv"]
     net = isolate(snapshot)
     trafos = [int(t) for t in hv.coupling_trafo_indices]
-    q_snap = np.array([float(net.res_trafo3w.at[t, "q_hv_mvar"]) for t in trafos])
+    # a coupler added by a variant has no snapshot result (NaN, left out of repro)
+    q_snap = net.res_trafo3w["q_hv_mvar"].reindex(trafos).astype(float).to_numpy()
     # actual outputs (the Q(V) loops act on top of q_mvar), then no controllers
     for s in net.sgen.index:
         if s in net.res_sgen.index and np.isfinite(net.res_sgen.at[s, "q_mvar"]):
@@ -119,7 +120,8 @@ def layer_a_net(snapshot: Dict[str, Any], band: Optional[tuple] = None):
                 v_buses=[int(b) for b in hv.bus_indices], lines=lines,
                 band=band if band is not None else _band(snapshot))
     base_state(net, sets)
-    return net, sets, float(np.max(np.abs(sets.q_base - q_snap)))
+    d = np.abs(sets.q_base - q_snap)
+    return net, sets, (float(np.nanmax(d)) if np.isfinite(d).any() else float("nan"))
 
 
 def base_state(net, sets: Sets) -> None:
@@ -285,6 +287,14 @@ def solve(net, sets: Sets, env: Dict[int, tuple], cost: Sequence[float],
     return out
 
 
+def _positions(ref_trafos, trafos) -> List[int]:
+    """Reference position of each coupler (0, 1, 2 = transformers 1, 2, 3); a
+    coupler added by a variant continues the numbering (3 = transformer 4)."""
+    ref_t = list(ref_trafos) if ref_trafos is not None else list(trafos)
+    extra = [t for t in trafos if t not in ref_t]
+    return [ref_t.index(t) if t in ref_t else len(ref_t) + extra.index(t) for t in trafos]
+
+
 def problems(n_t: int) -> List[Dict[str, Any]]:
     """E1 +/-, then E2 and E3 +/- for each transformer position."""
     out = [dict(kind="E1", sign=s, j=None, cost=[-s] * n_t) for s in (+1, -1)]
@@ -307,8 +317,7 @@ def capability(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
     chk = orc.check_model(net, g, sets.trafos, sets.lines)
     if chk["balance_mva"] > MODEL_TOL_MVA or chk["iface_q_mvar"] > MODEL_TOL_MVA:
         raise RuntimeError(f"{label}: OPF model does not reproduce the base power flow: {chk}")
-    ref_t = list(ref_trafos) if ref_trafos is not None else list(sets.trafos)
-    positions = [ref_t.index(t) for t in sets.trafos]          # 0, 1, 2 = transformers 1, 2, 3
+    positions = _positions(ref_trafos, sets.trafos)          # 0, 1, 2 = transformers 1, 2, 3
     sp = starts(net, sets, env, g)
     rows = []
     for pb in problems(len(sets.trafos)):
@@ -369,8 +378,7 @@ def e4(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
     chk = orc.check_model(net, g, sets.trafos, sets.lines)
     if chk["balance_mva"] > MODEL_TOL_MVA or chk["iface_q_mvar"] > MODEL_TOL_MVA:
         raise RuntimeError(f"{label}: OPF model does not reproduce the base power flow: {chk}")
-    ref_t = list(ref_trafos) if ref_trafos is not None else list(sets.trafos)
-    positions = [ref_t.index(t) for t in sets.trafos]
+    positions = _positions(ref_trafos, sets.trafos)
     v0 = {int(g.lk[int(b)]): float(net.res_bus.at[b, "vm_pu"]) for b in sets.v_buses}
     sp = starts(net, sets, env, g)
     n_t = len(sets.trafos)
@@ -407,6 +415,98 @@ def e4(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
     return dict(label=label, repro_mvar=repro, model_check=chk, q_base=sets.q_base.tolist(),
                 band=list(sets.band), positions=positions, v0={int(k): v for k, v in v0.items()},
                 starts=[n for n, _, _ in sp], rows=rows)
+
+
+#: fractions of each extreme at which the voltage-displacement frontier is evaluated
+FRONTIER_FRACTIONS = (0.25, 0.5, 0.75, 1.0)
+#: directions of the 2-D capability regions (pairs of transformers, the others held)
+REGION_ANGLES = 24
+
+
+def _setup(snapshot, label, ref_trafos):
+    net, sets, repro = layer_a_net(snapshot)
+    env = envelope(net, sets)
+    g = orc.grid_from_net(net, sets.ibg)
+    chk = orc.check_model(net, g, sets.trafos, sets.lines)
+    if chk["balance_mva"] > MODEL_TOL_MVA or chk["iface_q_mvar"] > MODEL_TOL_MVA:
+        raise RuntimeError(f"{label}: OPF model does not reproduce the base power flow: {chk}")
+    positions = _positions(ref_trafos, sets.trafos)
+    sp = starts(net, sets, env, g)
+    return net, sets, repro, env, g, chk, positions, sp
+
+
+def frontier(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
+             ref_trafos: Optional[Sequence[int]] = None,
+             fractions: Sequence[float] = FRONTIER_FRACTIONS) -> Dict[str, Any]:
+    """Capability-cost frontier (author 2026-11-13: what does requesting the
+    maximum, or a defined share of it, at one interface mean for the voltages?).
+    First the capability problems; then, for every total and individual
+    extreme and every fraction f, the smallest voltage displacement of the
+    monitored buses (RMS of |V| - |V0|) that a change of f x extreme needs
+    (total: split free; individual: the others held)."""
+    cap = capability(snapshot, label=label, verbose=False, ref_trafos=ref_trafos)
+    net, sets, repro, env, g, chk, positions, sp = _setup(snapshot, label, ref_trafos)
+    v0 = {int(g.lk[int(b)]): float(net.res_bus.at[b, "vm_pu"]) for b in sets.v_buses}
+    n_t = len(sets.trafos)
+    rows = []
+    for r in cap["rows"]:
+        if r["kind"] not in ("E1", "E2") or r["value"] is None:
+            continue
+        for f in fractions:
+            amount = f * r["value"]
+            if r["kind"] == "E1":
+                hold, total = None, float(sets.q_base.sum()) + amount
+            else:
+                hold = {k: float(sets.q_base[k]) for k in range(n_t)}
+                hold[r["j"]] += amount
+                total = None
+            res = solve(net, sets, env, [0.0] * n_t, hold=hold, grid=g, start_points=sp, total=total,
+                        v_target=v0)
+            rms = dmax = None
+            if res.get("converged"):
+                dv = np.array([res["vm"][int(b)] - v0[int(g.lk[int(b)])] for b in sets.v_buses])
+                rms, dmax = float(np.sqrt(np.mean(dv ** 2))) * 1e3, float(np.max(np.abs(dv))) * 1e3
+            rows.append(dict(kind=r["kind"], sign=r["sign"], j=r["j"], transformer=r["transformer"],
+                             fraction=f, amount=amount, rms_e3pu=rms, max_e3pu=dmax,
+                             n_accepted=sum(1 for t in res["starts"] if t.get("accepted")),
+                             binding=res.get("binding"), reason=res.get("reason", "")))
+            if verbose:
+                v = "  n/a" if rms is None else f"{rms:6.2f}"
+                print(f"  [{label}] {r['kind']} T{r['transformer'] or '-'} f={f:.2f} "
+                      f"({amount:+.1f} Mvar): RMS dV {v} e-3 pu", flush=True)
+    cap["frontier"] = rows
+    return cap
+
+
+def region(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
+           ref_trafos: Optional[Sequence[int]] = None, n_angles: int = REGION_ANGLES) -> Dict[str, Any]:
+    """2-D slices of the realisable set: for every pair of transformers (a, b),
+    the others held, the extreme point of the change (dQ_a, dQ_b) in each of
+    ``n_angles`` directions -- the boundary of what the network can deliver at
+    the two interfaces together (its corners on the axes are the individual
+    capabilities E2)."""
+    net, sets, repro, env, g, chk, positions, sp = _setup(snapshot, label, ref_trafos)
+    n_t = len(sets.trafos)
+    rows = []
+    for a in range(n_t):
+        for b in range(a + 1, n_t):
+            hold = {k: float(sets.q_base[k]) for k in range(n_t) if k not in (a, b)}
+            for i in range(n_angles):
+                th = 2.0 * np.pi * i / n_angles
+                cost = [0.0] * n_t
+                cost[a], cost[b] = -float(np.cos(th)), -float(np.sin(th))
+                r = solve(net, sets, env, cost, hold=hold, grid=g, start_points=sp)
+                dq = (np.asarray(r["q_iface"]) - sets.q_base) if r.get("converged") else None
+                rows.append(dict(a=a, b=b, ta=positions[a] + 1, tb=positions[b] + 1, angle_deg=360.0 * i / n_angles,
+                                 dqa=None if dq is None else float(dq[a]), dqb=None if dq is None else float(dq[b]),
+                                 dq=None if dq is None else dq.tolist(), binding=r.get("binding"),
+                                 n_accepted=sum(1 for t in r["starts"] if t.get("accepted")),
+                                 reason=r.get("reason", "")))
+            if verbose:
+                print(f"  [{label}] region T{positions[a] + 1}-T{positions[b] + 1}: "
+                      f"{sum(1 for x in rows[-n_angles:] if x['dqa'] is not None)}/{n_angles} directions", flush=True)
+    return dict(label=label, repro_mvar=repro, model_check=chk, q_base=sets.q_base.tolist(),
+                positions=positions, rows=rows)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:

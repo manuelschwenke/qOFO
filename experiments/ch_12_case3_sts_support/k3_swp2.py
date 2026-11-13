@@ -31,6 +31,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 TARGET = "ch:case_sts:sweep"
+#: variants whose 2-D capability regions are computed (W6)
+REGION_SET = ("ref", "Z0.5", "Z2", "X0.5", "X2", "Q0.5", "Q2", "split_bal", "split_conc", "split_conc_T1",
+              "split_conc_T3", "dist_near", "dist_far", "T23_S", "T1234_U")
 FEEDS = ["fig:case_sts:map", "tab:case_sts:sweep"]
 WINDOWS = ("W6", "W2")
 ZONE_WINDOW = "W6"
@@ -56,12 +59,12 @@ def _task(variant: str, window: str, path: str, zones: Dict[int, int], out: str,
     f = Path(out) / _sub(problem) / f"{variant}__{window}.json"
     try:
         var = v2.apply(snap, variant, zones)
-        fn = ka.e4 if problem == "e4" else ka.capability
+        fn = dict(e4=ka.e4, frontier=ka.frontier, region=ka.region).get(problem, ka.capability)
         res = fn(var, label=f"{variant}__{window}", verbose=False,
                  ref_trafos=[int(t) for t in snap["hv"].coupling_trafo_indices])
-        res.update(status="done", variant=variant, group=v2.VARIANTS[variant]["group"], window=window)
+        res.update(status="done", variant=variant, group=v2.ALL[variant]["group"], window=window)
     except Exception as exc:  # noqa: BLE001 -- recorded as an outcome
-        res = dict(status="failed", variant=variant, group=v2.VARIANTS[variant]["group"], window=window,
+        res = dict(status="failed", variant=variant, group=v2.ALL[variant]["group"], window=window,
                    error=f"{type(exc).__name__}: {str(exc)[:300]}")
     res["wall_s"] = time.perf_counter() - t0
     f.write_text(json.dumps(res, indent=1, default=float), encoding="utf-8")
@@ -70,7 +73,7 @@ def _task(variant: str, window: str, path: str, zones: Dict[int, int], out: str,
 
 
 def _sub(problem: str) -> str:
-    return "cap_e4" if problem == "e4" else "cap"
+    return {"e4": "cap_e4", "frontier": "cap_frontier", "region": "cap_region"}.get(problem, "cap")
 
 
 def simulate(out: Path, ops: Dict[str, Any], variants: Sequence[str], windows: Sequence[str],
@@ -210,8 +213,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--note", default="")
     ap.add_argument("--tag", default=None)
     ap.add_argument("--table", type=Path, default=None, help="write swp2_capability.csv; no solving")
-    ap.add_argument("--problem", default="cap", choices=("cap", "e4"),
-                    help="cap: E1-E3; e4: minimum voltage displacement (design D-a amounts)")
+    ap.add_argument("--problem", default="cap", choices=("cap", "e4", "frontier", "region"),
+                    help="cap: E1-E3; e4: minimum voltage displacement (design D-a amounts); "
+                         "frontier: E1-E3 and d_V at 25-100 %% of each extreme; region: 2-D capability "
+                         "regions of every transformer pair")
+    ap.add_argument("--set", default="main", choices=("main", "new", "grid", "region"),
+                    help="variant set: main (registry), new (added 2026-11-13), grid (impedance x Q "
+                         "range), region (subset for the 2-D regions)")
     a = ap.parse_args(argv)
     if a.table is not None:
         (write_table_e4 if a.problem == "e4" else write_table)(a.table)
@@ -222,8 +230,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     from experiments.ch_12_case3_sts_support.k3_cost import resolve_paths
     ops = resolve_paths(json.loads(a.ops.read_text(encoding="utf-8")), a.ops)
     windows = [w.strip() for w in a.windows.split(",") if w.strip()]
-    variants = [v.strip() for v in a.variants.split(",") if v.strip()] or list(v2.VARIANTS)
-    unknown = sorted(set(variants) - set(v2.VARIANTS))
+    sets_ = dict(main=list(v2.VARIANTS), new=list(v2.NEW_2026_11_13), grid=list(v2.GRID),
+                 region=list(REGION_SET))
+    variants = [v.strip() for v in a.variants.split(",") if v.strip()] or sets_[a.set]
+    unknown = sorted(set(variants) - set(v2.ALL))
     if unknown:
         ap.error(f"unknown variants {unknown}")
     if a.dev_out is None and (a.variants or tuple(windows) != WINDOWS):
@@ -235,7 +245,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         (out / "variants.json").write_text(json.dumps(
             {n: dict(v, edits=[[e, kw] for e, kw in v["edits"]],
                      fields=sorted(f"{t}.{c}" for t, c in v2.allowed_fields(n)))
-             for n, v in v2.VARIANTS.items() if n in variants}, indent=1, default=list), encoding="utf-8")
+             for n, v in v2.ALL.items() if n in variants}, indent=1, default=list), encoding="utf-8")
         counts = simulate(out, ops, variants, windows, a.jobs, a.problem)
         (write_table_e4 if a.problem == "e4" else write_table)(out)
         return counts
@@ -267,7 +277,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                              f"+/-{ka.HOLD_TOL_MVAR} Mvar; E3 j+/- one transformer, others free"),
                 "variants": {n: dict(group=v["group"], label=v["label"],
                                      edits=[[e, kw] for e, kw in v["edits"]])
-                             for n, v in v2.VARIANTS.items()},
+                             for n, v in v2.ALL.items() if n in variants},
+                "set": a.set,
                 "zones": f"1-Mvar injection probes on the {ZONE_WINDOW} reference",
                 "s_base_mva": orc.S_BASE, "jobs": a.jobs, "host": socket.gethostname()},
             time_series="2 captured anchors W6, W2 (run 0004), profiles held (fixed boundary)",

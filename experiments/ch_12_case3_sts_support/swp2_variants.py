@@ -70,7 +70,42 @@ VARIANTS: Dict[str, Dict[str, Any]] = {
     "Z0.5_Q2": _v("I1_imp_q", "R, X x0.5, Q x2", ("line_rx", dict(f=0.5)), ("q_envelope", dict(f=2.0))),
     "Z2_Q0.5": _v("I1_imp_q", "R, X x2, Q x0.5", ("line_rx", dict(f=2.0)), ("q_envelope", dict(f=0.5))),
     "Z2_Q2": _v("I1_imp_q", "R, X x2, Q x2", ("line_rx", dict(f=2.0)), ("q_envelope", dict(f=2.0))),
+    # added 2026-11-13 (author): concentration behind transformers 1 and 3, X alone, a fourth coupler
+    "split_conc_T1": _v("F3_split", "IBGs all in zone of transformer 1",
+                        ("zone_split", dict(kind="concentrated", zone=0))),
+    "split_conc_T3": _v("F3_split", "IBGs all in zone of transformer 3",
+                        ("zone_split", dict(kind="concentrated", zone=2))),
+    "X0.5": _v("F2_impedance", "line X x0.5 (R held)", ("line_x", dict(f=0.5))),
+    "X2": _v("F2_impedance", "line X x2 (R held)", ("line_x", dict(f=2.0))),
+    "T1234_U": _v("F4_couplers", "fourth transformer bus 68 - IEEE 15, unit rating",
+                  ("add_coupler", dict(sts_bus=68, ts_bus_name="15", template_pos=1))),
+    "T1234_S": _v("F4_couplers", "fourth transformer bus 68 - IEEE 15, rating x0.75",
+                  ("add_coupler", dict(sts_bus=68, ts_bus_name="15", template_pos=1)),
+                  ("coupler_rating", dict(f=0.75))),
 }
+NEW_2026_11_13 = ("split_conc_T1", "split_conc_T3", "X0.5", "X2", "T1234_U", "T1234_S")
+
+#: impedance x Q-range grid for the parameter maps (author 2026-11-13: "heatmaps showing
+#: capabilities in dependence of two parameters"); factors in steps of sqrt(2)
+GRID_Z = (0.5, 2 ** -0.5, 1.0, 2 ** 0.5, 2.0)
+GRID_Q = (0.5, 2 ** -0.5, 1.0, 2 ** 0.5, 2.0, 2 ** 1.5, 4.0)
+
+
+def _grid() -> Dict[str, Dict[str, Any]]:
+    out = {}
+    for fz in GRID_Z:
+        for fq in GRID_Q:
+            edits = []
+            if abs(fz - 1.0) > 1e-9:
+                edits.append(("line_rx", dict(f=fz)))
+            if abs(fq - 1.0) > 1e-9:
+                edits.append(("q_envelope", dict(f=fq)))
+            out[f"G_z{fz:.2f}_q{fq:.2f}"] = _v("G_imp_q", f"R, X x{fz:.2f}, Q x{fq:.2f}", *edits)
+    return out
+
+
+GRID: Dict[str, Dict[str, Any]] = _grid()
+ALL: Dict[str, Dict[str, Any]] = {**VARIANTS, **GRID}
 
 #: a placement edit also separates voltage-dependent loads from the buses that
 #: now carry an IBG (the network builder's rule, ``aux_load_buses``): new aux
@@ -82,6 +117,10 @@ EDIT_FIELDS: Dict[str, FrozenSet[Tuple[str, str]]] = {
     **sv.EDIT_FIELDS,
     "zone_split": frozenset({("sgen", "bus")}) | _SEPARATION,
     "zone_distance": frozenset({("sgen", "bus")}) | _SEPARATION,
+    "line_x": frozenset({("line", "x_ohm_per_km")}),
+    "add_coupler": frozenset({("trafo3w", "<structure>"), ("bus", "<structure>"),
+                              ("hv", "coupling_trafo_indices"), ("hv", "coupling_ieee_buses"),
+                              ("hv", "coupling_hv_bus_indices"), ("hv", "coupling_lv_bus_indices")}),
 }
 
 
@@ -123,13 +162,13 @@ def _matching_bus(dist, zmap, cpl, unit_bus: int, target_zone: int) -> int:
 
 
 def split_assignment(sn: Dict[int, float], zone0: Dict[int, int], n_zones: int,
-                     kind: str) -> Dict[int, int]:
+                     kind: str, zone: int = 1) -> Dict[int, int]:
     """Unit -> zone: ``balanced`` minimises the largest deviation of the zone S_n
     sums from an equal third, then the number of moved units; ``concentrated``
-    puts every unit into zone 1."""
+    puts every unit into ``zone`` (default 1, transformer 2)."""
     units = sorted(sn)
     if kind == "concentrated":
-        return {s: 1 for s in units}
+        return {s: int(zone) for s in units}
     if kind != "balanced":
         raise ValueError(f"unknown split {kind!r}")
     tot = sum(sn.values())
@@ -170,7 +209,7 @@ def _separate(net, hv):
         internal_aux_line_indices=tuple(hv.internal_aux_line_indices) + tuple(lines))
 
 
-def _edit_zone_split(net, hv, ctx, *, kind: str):
+def _edit_zone_split(net, hv, ctx, *, kind: str, zone: int = 1):
     zmap = ctx["zones"]
     cpl = [int(b) for b in hv.coupling_hv_bus_indices]
     if len(cpl) != 3:
@@ -180,7 +219,7 @@ def _edit_zone_split(net, hv, ctx, *, kind: str):
     bus0 = {s: int(net.sgen.at[s, "bus"]) for s in units}
     zone0 = {s: zmap[bus0[s]] for s in units}
     sn = {s: float(net.sgen.at[s, "sn_mva"]) for s in units}
-    target = split_assignment(sn, zone0, len(cpl), kind)
+    target = split_assignment(sn, zone0, len(cpl), kind, zone)
     for s in units:
         if target[s] != zone0[s]:
             net.sgen.at[s, "bus"] = _matching_bus(dist, zmap, cpl, bus0[s], target[s])
@@ -202,13 +241,53 @@ def _edit_zone_distance(net, hv, ctx, *, kind: str):
     return _separate(net, hv)
 
 
+def _edit_line_x(net, hv, ctx, *, f: float):
+    """Series reactance of the STS lines x f, resistance held (R/X changes)."""
+    lines = [int(li) for li in hv.line_indices]
+    net.line.loc[lines, "x_ohm_per_km"] = net.line.loc[lines, "x_ohm_per_km"].astype(float) * float(f)
+    return hv
+
+
+def _edit_add_coupler(net, hv, ctx, *, sts_bus: int, ts_bus_name: str, template_pos: int = 1):
+    """A further coupling transformer of the same type as reference coupler
+    ``template_pos`` (ratings, impedances, vector group and tap position copied)
+    between the transmission bus named ``ts_bus_name`` and STS bus ``sts_bus``,
+    with a new, unloaded tertiary bus (no bank: the banks belong to the
+    transmission controller).  Its boundary phasor is the snapshot's."""
+    import dataclasses
+    import pandapower as pp
+    ref = ctx["ref_trafos"]
+    if tuple(int(t) for t in hv.coupling_trafo_indices) != ref:
+        raise ValueError("add_coupler: edit must act on the reference coupler set")
+    ts = [int(b) for b in net.bus.index if str(net.bus.at[b, "name"]) == str(ts_bus_name)
+          and float(net.bus.at[b, "vn_kv"]) > 300.0]
+    if len(ts) != 1:
+        raise ValueError(f"add_coupler: transmission bus {ts_bus_name!r} found {len(ts)} times")
+    if int(sts_bus) not in [int(b) for b in hv.bus_indices]:
+        raise ValueError(f"add_coupler: {sts_bus} is not an STS bus")
+    tmpl = int(ref[template_pos])
+    lv = int(pp.create_bus(net, vn_kv=float(net.trafo3w.at[tmpl, "vn_lv_kv"]),
+                           name=f"{hv.net_id}|Coupler4_LV", type="b", in_service=True))
+    new = int(net.trafo3w.index.max()) + 1
+    net.trafo3w.loc[new] = net.trafo3w.loc[tmpl]
+    net.trafo3w.loc[new, ["hv_bus", "mv_bus", "lv_bus"]] = [ts[0], int(sts_bus), lv]
+    net.trafo3w.at[new, "name"] = f"{hv.net_id}|Coupler3W_TN{ts[0]}_HV{sts_bus}_added"
+    net.trafo3w.at[new, "in_service"] = True
+    return dataclasses.replace(
+        hv, coupling_trafo_indices=tuple(hv.coupling_trafo_indices) + (new,),
+        coupling_ieee_buses=tuple(hv.coupling_ieee_buses) + (int(ts_bus_name),),
+        coupling_hv_bus_indices=tuple(hv.coupling_hv_bus_indices) + (int(sts_bus),),
+        coupling_lv_bus_indices=tuple(hv.coupling_lv_bus_indices) + (lv,))
+
+
 EDITS: Dict[str, Callable] = {**sv.EDITS, "zone_split": _edit_zone_split,
-                              "zone_distance": _edit_zone_distance}
+                              "zone_distance": _edit_zone_distance, "line_x": _edit_line_x,
+                              "add_coupler": _edit_add_coupler}
 
 
 def allowed_fields(name: str):
     out = set()
-    for e, _ in VARIANTS[name]["edits"]:
+    for e, _ in ALL[name]["edits"]:
         out |= set(EDIT_FIELDS[e])
     return out
 
@@ -222,7 +301,7 @@ def apply(snapshot: Dict[str, Any], name: str, zmap: Dict[int, int]) -> Dict[str
     hv = copy.deepcopy(snapshot["hv"])
     ctx = dict(config=snapshot["config"], time_s=float(snapshot["time_s"]), zones=dict(zmap),
                ref_trafos=tuple(int(t) for t in snapshot["hv"].coupling_trafo_indices))
-    for edit, kw in VARIANTS[name]["edits"]:
+    for edit, kw in ALL[name]["edits"]:
         hv = EDITS[edit](net, hv, ctx, **kw)
     sv.refresh_plant_loops(net, hv)
     out = dict(snapshot)
@@ -239,13 +318,16 @@ def guard(snapshot: Dict[str, Any], zmap: Dict[int, int], names: Optional[Sequen
     for n in (names or list(VARIANTS)):
         var = apply(snapshot, n, zmap)
         diff = sv.net_diff(ref_net, var["net"], ref_hv, var["hv"])
-        changed = {k for k, v in diff.items() if v}
+        # every key counts: structure ("<structure>") and metadata ("hv") changes come with
+        # an empty row list (fixed 2026-11-13; before, a purely structural edit read as none)
+        changed = set(diff)
         extra = sorted(f"{t}.{c}" for t, c in changed - allowed_fields(n))
         if extra:
             raise AssertionError(f"{n}: undeclared changes {extra}")
-        if n == "ref" and changed:
-            raise AssertionError(f"ref changes {sorted(changed)}")
-        if n != "ref" and not changed:
+        no_edits = not ALL[n]["edits"]
+        if no_edits and changed:
+            raise AssertionError(f"{n} changes {sorted(changed)}")
+        if not no_edits and not changed:
             raise AssertionError(f"{n}: no edit acted")
         out[n] = sorted(f"{t}.{c}" for t, c in changed)
     return out

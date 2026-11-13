@@ -17,7 +17,8 @@ def test_registry():
         for e, _ in v["edits"]:
             assert e in v2.EDITS and e in v2.EDIT_FIELDS
     assert {g: len(n) for g, n in groups.items()} == dict(
-        reference=1, F1_qrange=3, F2_impedance=2, F3_split=2, F4_couplers=6, F5_distance=2, I1_imp_q=4)
+        reference=1, F1_qrange=3, F2_impedance=4, F3_split=4, F4_couplers=8, F5_distance=2, I1_imp_q=4)
+    assert len(v2.GRID) == 35 and not v2.GRID["G_z1.00_q1.00"]["edits"]
 
 
 def test_split_balanced_and_concentrated():
@@ -56,3 +57,9 @@ def test_zones_guard_and_placements():
     net, sets, _ = ka.layer_a_net(conc)
     chk = orc.check_model(net, orc.grid_from_net(net, sets.ibg), sets.trafos, sets.lines)
     assert chk["balance_mva"] < 1e-3, chk
+    four = v2.apply(snap, "T1234_U", z)
+    net4, sets4, _ = ka.layer_a_net(four)
+    assert len(sets4.trafos) == 4 and int(net4.trafo3w.at[sets4.trafos[3], "mv_bus"]) == 68
+    chk4 = orc.check_model(net4, orc.grid_from_net(net4, sets4.ibg), sets4.trafos, sets4.lines)
+    assert chk4["balance_mva"] < 1e-3, chk4
+    assert ka._positions(snap["hv"].coupling_trafo_indices, sets4.trafos) == [0, 1, 2, 3]

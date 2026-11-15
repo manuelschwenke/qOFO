@@ -105,7 +105,18 @@ def _grid() -> Dict[str, Dict[str, Any]]:
 
 
 GRID: Dict[str, Dict[str, Any]] = _grid()
-ALL: Dict[str, Dict[str, Any]] = {**VARIANTS, **GRID}
+
+#: K3-ROB (docs/architecture/2026-11-15_ch11_k3_rob_wgt_design.md): every STS line of DSO_2 out,
+#: one at a time, as (line index, from bus, to bus).  Unlike the meshing patterns of K3-SWP, an
+#: outage that splits the STS is kept (lines 55 and 56 separate the zone of transformer 1); each
+#: island keeps a coupler, so it stays supplied.
+ROB_LINES: Tuple[Tuple[int, int, int], ...] = (
+    (55, 63, 64), (56, 64, 65), (57, 65, 66), (58, 66, 67), (59, 67, 68), (60, 68, 69),
+    (61, 65, 69), (62, 69, 70), (63, 70, 71), (64, 71, 72), (65, 69, 72))
+ROB: Dict[str, Dict[str, Any]] = {
+    f"L{li}": _v("R_line", f"line {li} ({a}-{b}) out", ("line_out", dict(line=li, buses=(a, b))))
+    for li, a, b in ROB_LINES}
+ALL: Dict[str, Dict[str, Any]] = {**VARIANTS, **GRID, **ROB}
 
 #: a placement edit also separates voltage-dependent loads from the buses that
 #: now carry an IBG (the network builder's rule, ``aux_load_buses``): new aux
@@ -118,6 +129,7 @@ EDIT_FIELDS: Dict[str, FrozenSet[Tuple[str, str]]] = {
     "zone_split": frozenset({("sgen", "bus")}) | _SEPARATION,
     "zone_distance": frozenset({("sgen", "bus")}) | _SEPARATION,
     "line_x": frozenset({("line", "x_ohm_per_km")}),
+    "line_out": frozenset({("line", "in_service"), ("hv", "line_indices")}),
     "add_coupler": frozenset({("trafo3w", "<structure>"), ("bus", "<structure>"),
                               ("hv", "coupling_trafo_indices"), ("hv", "coupling_ieee_buses"),
                               ("hv", "coupling_hv_bus_indices"), ("hv", "coupling_lv_bus_indices")}),
@@ -280,9 +292,30 @@ def _edit_add_coupler(net, hv, ctx, *, sts_bus: int, ts_bus_name: str, template_
         coupling_lv_bus_indices=tuple(hv.coupling_lv_bus_indices) + (lv,))
 
 
+def _edit_line_out(net, hv, ctx, *, line: int, buses: Sequence[int]):
+    """One STS line out of service (K3-ROB).  The line must join ``buses``
+    (guards the registry against a renumbered network); a split of the STS is
+    allowed, as long as every island keeps a coupling transformer."""
+    import dataclasses
+    import networkx as nx
+    li = int(line)
+    if li not in [int(x) for x in hv.line_indices]:
+        raise ValueError(f"line_out: {li} is not an STS line")
+    if {int(net.line.at[li, "from_bus"]), int(net.line.at[li, "to_bus"])} != {int(b) for b in buses}:
+        raise ValueError(f"line_out: line {li} does not join {tuple(buses)}")
+    net.line.at[li, "in_service"] = False
+    hv = dataclasses.replace(hv, line_indices=tuple(x for x in hv.line_indices if int(x) != li))
+    g = sv._sts_graph(net, hv)
+    cpl = {int(b) for b in hv.coupling_hv_bus_indices}
+    for comp in nx.connected_components(g):
+        if not (set(comp) & cpl):
+            raise ValueError(f"line_out: line {li} leaves buses {sorted(comp)} without a coupler")
+    return hv
+
+
 EDITS: Dict[str, Callable] = {**sv.EDITS, "zone_split": _edit_zone_split,
                               "zone_distance": _edit_zone_distance, "line_x": _edit_line_x,
-                              "add_coupler": _edit_add_coupler}
+                              "add_coupler": _edit_add_coupler, "line_out": _edit_line_out}
 
 
 def allowed_fields(name: str):

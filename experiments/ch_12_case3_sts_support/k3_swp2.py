@@ -58,6 +58,10 @@ ZERO_BLOCK = ("c+0.00", "held")
 #: variants whose boundary-relay check is run (plan § 1, --set relay)
 RELAY_SET = ("ref", "Q2", "Z0.5", "Z2", "split_conc", "dist_far")
 #: variants whose regions are computed across the blocks (plan § 1, --set bregion)
+#: K3-ROB declaration check (docs/architecture/2026-11-15_ch11_k3_rob_wgt_design.md § 4): the
+#: network capability after each STS line outage and each coupler outage at unit rating
+ROB_SET = ("ref", "L55", "L56", "L57", "L58", "L59", "L60", "L61", "L62", "L63", "L64", "L65",
+           "T23_U", "T13_U", "T12_U")
 BREGION_SET = ("ref", "Z0.5", "Z2", "split_conc", "dist_near", "dist_far", "T23_S")
 
 
@@ -397,9 +401,11 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                     help="cap: E1-E3; e4: minimum voltage displacement (design D-a amounts); "
                          "frontier: E1-E3 and d_V at 25-100 %% of each extreme; region: 2-D capability "
                          "regions of every transformer pair")
-    ap.add_argument("--set", default="main", choices=("main", "new", "grid", "region", "body", "relay", "bregion"),
+    ap.add_argument("--set", default="main",
+                    choices=("main", "new", "grid", "region", "body", "relay", "bregion", "rob"),
                     help="variant set: main (registry), new (added 2026-11-13), grid (impedance x Q "
-                         "range), region (subset for the 2-D regions), relay / bregion (K3-SWP2-B)")
+                         "range), region (subset for the 2-D regions), relay / bregion (K3-SWP2-B), rob "
+                         "(K3-ROB declaration check: line and coupler outages)")
     ap.add_argument("--blocks", default="main",
                     help="boundary blocks: main (8 blocks, taps held), relay (7 non-zero blocks, coupler "
                          "relays re-settle), or <block>:<taps>,... (with --dev-out only)")
@@ -415,7 +421,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     windows = [w.strip() for w in a.windows.split(",") if w.strip()]
     sets_ = dict(main=list(v2.VARIANTS), new=list(v2.NEW_2026_11_13), grid=list(v2.GRID),
                  region=list(REGION_SET), body=list(BODY_SET), relay=list(RELAY_SET),
-                 bregion=list(BREGION_SET))
+                 bregion=list(BREGION_SET), rob=list(ROB_SET))
     variants = [v.strip() for v in a.variants.split(",") if v.strip()] or sets_[a.set]
     unknown = sorted(set(variants) - set(v2.ALL))
     if unknown:

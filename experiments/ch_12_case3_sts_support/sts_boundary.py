@@ -228,10 +228,13 @@ def isolate(snapshot: Dict[str, Any]) -> pp.pandapowerNet:
     return net
 
 
-def make_plant(net: pp.pandapowerNet, cfg: MultiTSOConfig) -> PandapowerStaticPlant:
+def make_plant(net: pp.pandapowerNet, cfg: MultiTSOConfig, *,
+               distributed_slack: bool = False) -> PandapowerStaticPlant:
     """The runner's quasi-static plant on the isolated net.  Distributed
-    slack is off: every primary terminal is its own ideal source."""
-    return PandapowerStaticPlant(net, distributed_slack=False,
+    slack is off: every primary terminal is its own ideal source.
+    ``distributed_slack=True`` (K3-ROB embedded plant: the full benchmark net
+    with the TS machines) uses the runner's setting instead."""
+    return PandapowerStaticPlant(net, distributed_slack=bool(distributed_slack),
                                  enforce_q_lims=cfg.enforce_q_lims_plant)
 
 
@@ -330,6 +333,7 @@ def run_request(snapshot: Dict[str, Any], dq_mvar: Sequence[float], *,
                 freeze_taps: bool = False, boundary_shift_pu: Sequence[float] = (),
                 gamma_oltc_q: Optional[float] = None,
                 keep_state: bool = False,
+                q_set_base_mvar: Optional[Sequence[float]] = None,
                 verbose: bool = False) -> Dict[str, Any]:
     """One independent request test from the captured state.
 
@@ -346,6 +350,12 @@ def run_request(snapshot: Dict[str, Any], dq_mvar: Sequence[float], *,
     author 2026-11-11: "you can test for = 1").
     ``keep_state`` (K3-SWP settle step) adds ``state = {net, controller}``, the
     plant and controller objects at the end of the horizon, to the result.
+    ``q_set_base_mvar`` (K3-ROB) replaces the measured start flows as the base
+    of the setpoint, ``q_set = q_set_base_mvar + dq``: after an event the TS
+    reference stays at the pre-event flows.  ``None`` (default) keeps the
+    measured start flows, the behaviour of every earlier campaign.
+    A snapshot with ``distributed_slack=True`` (K3-ROB embedded plant) runs
+    its plant with distributed slack (:func:`make_plant`).
     """
     t0 = time.perf_counter()
     cfg: MultiTSOConfig = snapshot["config"]
@@ -368,7 +378,7 @@ def run_request(snapshot: Dict[str, Any], dq_mvar: Sequence[float], *,
                        dtype=np.int64)
         b.oltc_tap_min = cur.copy()
         b.oltc_tap_max = cur.copy()
-    plant = make_plant(net, cfg)
+    plant = make_plant(net, cfg, distributed_slack=bool(snapshot.get("distributed_slack", False)))
     plant.advance()
     trafos = [int(t) for t in snapshot["hv"].coupling_trafo_indices]
     inner = sts_buses(net, snapshot["hv"])["inner"]
@@ -376,7 +386,13 @@ def run_request(snapshot: Dict[str, Any], dq_mvar: Sequence[float], *,
     dq = np.asarray(dq_mvar, dtype=float)
     if dq.shape != q_base.shape:
         raise ValueError(f"dq_mvar needs {len(q_base)} entries")
-    q_set = q_base + dq
+    if q_set_base_mvar is None:
+        q_set = q_base + dq
+    else:
+        q_sb = np.asarray(q_set_base_mvar, dtype=float)
+        if q_sb.shape != q_base.shape:
+            raise ValueError(f"q_set_base_mvar needs {len(q_base)} entries")
+        q_set = q_sb + dq
 
     noise_cfg = cfg.measurement_noise
     if noise_seed is not None:

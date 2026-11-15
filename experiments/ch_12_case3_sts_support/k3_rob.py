@@ -797,6 +797,8 @@ def simulate_b(out: Path, ops: Dict[str, Any], windows: Sequence[str], jobs: int
     if cases_only:
         cases = [c for c in cases if _ckey(c) in cases_only or f"{c['event']}__{c['mode']}" in cases_only]
     todo_c = [c for c in cases if not (out / "cases" / f"{_ckey(c)}.json").exists()]
+    # longest first (development check 2026-11-15: embedded ~1200 s, coupler U ~1100 s, others ~500 s)
+    todo_c.sort(key=lambda c: {"ts": 0, "coupler": 1}.get(c["kind"], 2 if c["mode"] != "S" else 3))
     print(f"[cases] {len(todo_c)} to run ({len(cases)} in the design), {jobs} workers", flush=True)
     res = _pool(case_task, jobs, [(c, ops[c["window"]]["path"], zones, str(out)) for c in todo_c], "case")
     write_tables(out)

@@ -18,6 +18,14 @@ default; c+0.00:held is the fixed boundary of runs 0011-0019.  Task files
 ``<variant>__<window>__<block>__<taps>.json``; zones stay those of the W6
 reference at zero shift.
 
+Common tap offset (K3-SWP2-T, docs/architecture/2026-11-15_ch11_k3_swp2_tap_offset_plan.md):
+``--tap-offsets common3|common6`` adds a task axis s = -3..+3 | -6..+6, the common offset of all
+coupler tap positions after the boundary shift (problem cap, taps held);
+capabilities are measured against the base flows at the captured taps.  Task
+files ``..__<taps>__s<+n>.json``; ``swp2_tapoff.csv`` holds C_tap (extreme
+over s) per variant, window, block and problem; ``swp2_window.csv`` the E1
+window against s (widest admissible window W* at s*, re-centred offset s_c).
+
   python -m experiments.ch_12_case3_sts_support.k3_swp2 --ops <0004>/ops.json --jobs 10 --tag T
   python -m experiments.ch_12_case3_sts_support.k3_swp2 --table <run dir>
 """
@@ -78,7 +86,27 @@ def _blocks() -> Dict[str, tuple]:
 
 BLOCKS = _blocks()
 BLOCK_PRESETS = {"main": [(b, "held") for b in BLOCKS],
-                 "relay": [(b, "relay") for b, v in BLOCKS.items() if any(v)]}
+                 "relay": [(b, "relay") for b, v in BLOCKS.items() if any(v)],
+                 # K3-SWP2-T (docs/architecture/2026-11-15_ch11_k3_swp2_tap_offset_plan.md § 4)
+                 "tapoff": [("c-0.02", "held"), ("c+0.00", "held"), ("c+0.02", "held")],
+                 "zero": [ZERO_BLOCK]}
+
+# --- common tap offset (K3-SWP2-T, docs/architecture/2026-11-15_ch11_k3_swp2_tap_offset_plan.md)
+#: offset presets in steps; ``None`` = no offset axis (runs before K3-SWP2-T)
+TAP_OFFSET_PRESETS = {"common3": list(range(-3, 4)),
+                      # runs of record T1/T2 (author 2026-11-16: "take window of +- 6")
+                      "common6": list(range(-6, 7))}
+TARGET_TAPOFF = "ch:case_sts:bshift"
+FEEDS_TAPOFF = ["ch:case_sts:bshift text", "fig:case_sts:boundary (possible panel)"]
+
+
+def parse_tap_offsets(spec: Optional[str]) -> List[Optional[int]]:
+    """None (no offset axis), a preset or a comma list of integer steps."""
+    if spec is None:
+        return [None]
+    if spec in TAP_OFFSET_PRESETS:
+        return list(TAP_OFFSET_PRESETS[spec])
+    return [int(x) for x in spec.split(",") if x.strip()]
 
 
 def parse_blocks(spec: str) -> List[tuple]:
@@ -127,44 +155,53 @@ def _snapshot(path: str):
 
 
 def _task(variant: str, window: str, block: str, taps: str, path: str, zones: Dict[int, int], out: str,
-          problem: str = "cap", chunk: Optional[int] = None) -> Dict[str, Any]:
+          problem: str = "cap", chunk: Optional[int] = None, s: Optional[int] = None) -> Dict[str, Any]:
     import warnings
     warnings.filterwarnings("ignore")
     from experiments.ch_12_case3_sts_support import k3_swp2_cap as ka
     from experiments.ch_12_case3_sts_support import swp2_variants as v2
     t0 = time.perf_counter()
     snap = _snapshot(path)
-    f = Path(out) / _sub(problem) / _fname(variant, window, block, taps, chunk)
+    f = Path(out) / _sub(problem) / _fname(variant, window, block, taps, chunk, s)
     tag = dict(variant=variant, group=v2.ALL[variant]["group"], window=window, block=block,
                taps=taps, shift_pu=list(BLOCKS[block]))
+    if s is not None:
+        tag["tap_offset"] = s
     try:
         var = v2.apply(snap, variant, zones)
         var["boundary_shift_pu"] = shift_map(block)
         var["boundary_taps"] = taps
+        if s is not None:
+            var["tap_offset"] = s
         fn = dict(e4=ka.e4, frontier=ka.frontier, region=ka.region, body=ka.body).get(problem, ka.capability)
         kw = dict(chunk=chunk, n_chunks=BODY_CHUNKS) if problem == "body" else {}
-        res = fn(var, label=f"{variant}__{window}__{block}__{taps}", verbose=False,
+        res = fn(var, label=_fname(variant, window, block, taps, None, s)[:-5], verbose=False,
                  ref_trafos=[int(t) for t in snap["hv"].coupling_trafo_indices], **kw)
         res.update(status="done", **tag)
+    except ka.TapOffsetClipped as exc:                   # plan § 2a: recorded, not solved
+        res = dict(status="clipped", error=str(exc)[:300], **tag)
     except Exception as exc:  # noqa: BLE001 -- recorded as an outcome
         res = dict(status="failed", error=f"{type(exc).__name__}: {str(exc)[:300]}", **tag)
     res["wall_s"] = time.perf_counter() - t0
     f.write_text(json.dumps(res, indent=1, default=float), encoding="utf-8")
     return dict(variant=variant if chunk is None else f"{variant}#{chunk}", window=window,
-                block=f"{block}:{taps}", status=res["status"], wall_s=res["wall_s"], error=res.get("error"))
+                block=f"{block}:{taps}" + ("" if s is None else f":s{s:+d}"), status=res["status"],
+                wall_s=res["wall_s"], error=res.get("error"))
 
 
-def _fname(variant: str, window: str, block: str, taps: str, chunk: Optional[int] = None) -> str:
-    stem = f"{variant}__{window}__{block}__{taps}"
+def _fname(variant: str, window: str, block: str, taps: str, chunk: Optional[int] = None,
+           s: Optional[int] = None) -> str:
+    stem = f"{variant}__{window}__{block}__{taps}" + ("" if s is None else f"__s{s:+d}")
     return f"{stem}.json" if chunk is None else f"{stem}__c{chunk}.json"
 
 
 def task_list(variants: Sequence[str], windows: Sequence[str], blocks: Sequence[tuple],
-              chunks: Sequence[Optional[int]] = (None,)) -> List[tuple]:
-    """(variant, window, block, taps, chunk); unequal blocks only for variants
+              chunks: Sequence[Optional[int]] = (None,),
+              offsets: Sequence[Optional[int]] = (None,)) -> List[tuple]:
+    """(variant, window, block, taps, chunk, s); unequal blocks only for variants
     with the three reference couplers (plan § 1)."""
-    return [(v, w, b, t, c) for w in windows for b, t in blocks for v in variants for c in chunks
-            if not (is_unequal(b) and coupler_variant(v))]
+    return [(v, w, b, t, c, s) for w in windows for b, t in blocks for s in offsets for v in variants
+            for c in chunks if not (is_unequal(b) and coupler_variant(v))]
 
 
 def _sub(problem: str) -> str:
@@ -173,7 +210,8 @@ def _sub(problem: str) -> str:
 
 
 def simulate(out: Path, ops: Dict[str, Any], variants: Sequence[str], windows: Sequence[str],
-             jobs: int, problem: str = "cap", blocks: Sequence[tuple] = (ZERO_BLOCK,)) -> Dict[str, int]:
+             jobs: int, problem: str = "cap", blocks: Sequence[tuple] = (ZERO_BLOCK,),
+             offsets: Sequence[Optional[int]] = (None,)) -> Dict[str, int]:
     from experiments.ch_12_case3_sts_support import swp2_variants as v2
     (out / _sub(problem)).mkdir(parents=True, exist_ok=True)
     zfile = out / "zones.json"
@@ -186,20 +224,23 @@ def simulate(out: Path, ops: Dict[str, Any], variants: Sequence[str], windows: S
         v2.guard(_snapshot(ops[w]["path"]), zones, variants)
     print(f"guard: {len(variants)} variants x {len(windows)} windows controlled; zones {zones}", flush=True)
     chunks = list(range(BODY_CHUNKS)) if problem == "body" else [None]
-    every = task_list(variants, windows, blocks, chunks)
+    every = task_list(variants, windows, blocks, chunks, offsets)
     tasks = [t for t in every if not (out / _sub(problem) / _fname(*t)).exists()]
-    print(f"{len(tasks)} tasks ({len(every)} in the design, {len(blocks)} blocks), {jobs} workers", flush=True)
+    print(f"{len(tasks)} tasks ({len(every)} in the design, {len(blocks)} blocks"
+          + ("" if list(offsets) == [None] else f", tap offsets {list(offsets)}") + f"), {jobs} workers",
+          flush=True)
     counts: Dict[str, int] = {}
     if jobs <= 1:
-        results = (_task(v, w, b, t, ops[w]["path"], zones, str(out), problem, c) for v, w, b, t, c in tasks)
+        results = (_task(v, w, b, t, ops[w]["path"], zones, str(out), problem, c, s)
+                   for v, w, b, t, c, s in tasks)
         for r in results:
             counts[r["status"]] = counts.get(r["status"], 0) + 1
             print(f"  {r['variant']}__{r['window']}__{r['block']}: {r['status']} {r['wall_s']:.0f} s "
                   f"{r['error'] or ''}", flush=True)
         return counts
     with ProcessPoolExecutor(max_workers=jobs) as ex:
-        futs = [ex.submit(_task, v, w, b, t, ops[w]["path"], zones, str(out), problem, c)
-                for v, w, b, t, c in tasks]
+        futs = [ex.submit(_task, v, w, b, t, ops[w]["path"], zones, str(out), problem, c, s)
+                for v, w, b, t, c, s in tasks]
         for k, fu in enumerate(as_completed(futs), 1):
             r = fu.result()
             counts[r["status"]] = counts.get(r["status"], 0) + 1
@@ -229,25 +270,50 @@ def _head(d: Dict[str, Any]) -> Dict[str, Any]:
     zero shift with taps held."""
     block, taps = d.get("block", ZERO_BLOCK[0]), d.get("taps", ZERO_BLOCK[1])
     b = d.get("boundary") or {}
-    return dict(variant=d["variant"], group=d["group"], window=d["window"], block=block,
-                shift_pu=" ".join(f"{v:+.2f}" for v in d.get("shift_pu", BLOCKS.get(block, ()))),
-                taps=taps, base_admissible=b.get("base_admissible"), zero_feasible=b.get("zero_feasible"),
-                vm_mon_min_base=b.get("vm_mon_min_base"), vm_mon_max_base=b.get("vm_mon_max_base"))
+    out = dict(variant=d["variant"], group=d["group"], window=d["window"], block=block,
+               shift_pu=" ".join(f"{v:+.2f}" for v in d.get("shift_pu", BLOCKS.get(block, ()))),
+               taps=taps, base_admissible=b.get("base_admissible"), zero_feasible=b.get("zero_feasible"),
+               vm_mon_min_base=b.get("vm_mon_min_base"), vm_mon_max_base=b.get("vm_mon_max_base"))
+    if "tap_offset" in d:                                # K3-SWP2-T: offset state, flows by reference position
+        pos = d.get("positions") or []
+        dq = b.get("dq_tap_offset") or []
+        out.update(tap_offset=d["tap_offset"], clipped=b.get("clipped", d.get("status") == "clipped"),
+                   base_admissible_offset=b.get("base_admissible"),
+                   dq_tap_offset_sum=(float(sum(dq)) if dq else None),
+                   **{f"dq_tap_offset_{k + 1}": (dq[pos.index(k)] if k in pos and dq else None)
+                      for k in range(4)})
+    return out
 
 
 def _ratios(rows: List[Dict[str, Any]], key, val: str) -> None:
-    """``over_ref``: to ref at the same window, block and taps; ``over_c0``: to
-    the same variant and window at c+0.00:held."""
-    ok = [r for r in rows if r["kind"] != "failed"]
-    ref = {(r["window"], r["block"], r["taps"]) + key(r): r[val] for r in ok if r["variant"] == "ref"}
-    c0 = {(r["variant"], r["window"]) + key(r): r[val] for r in ok if (r["block"], r["taps"]) == ZERO_BLOCK}
+    """``over_ref``: to ref at the same window, block, taps (and tap offset);
+    ``over_c0``: to the same variant and window at c+0.00:held (same offset).
+    With a tap offset also ``over_s0`` (the same task at s = 0) and
+    ``over_c0_s0`` (the same variant at c+0.00:held, s = 0)."""
+    ok = [r for r in rows if r["kind"] not in ("failed", "clipped")]
+    so = (lambda r: (r.get("tap_offset"),))
+    ref = {(r["window"], r["block"], r["taps"]) + so(r) + key(r): r[val] for r in ok if r["variant"] == "ref"}
+    c0 = {(r["variant"], r["window"]) + so(r) + key(r): r[val] for r in ok
+          if (r["block"], r["taps"]) == ZERO_BLOCK}
+    has_s = any("tap_offset" in r for r in ok)
+    s0 = {(r["variant"], r["window"], r["block"], r["taps"]) + key(r): r[val] for r in ok
+          if r.get("tap_offset") == 0}
+
+    def _q(x, y):
+        return x / y if y not in (None, 0) and x is not None else None
+
     for r in ok:
-        r0 = ref.get((r["window"], r["block"], r["taps"]) + key(r))
-        z0 = c0.get((r["variant"], r["window"]) + key(r))
+        r0 = ref.get((r["window"], r["block"], r["taps"]) + so(r) + key(r))
+        z0 = c0.get((r["variant"], r["window"]) + so(r) + key(r))
         r["ref_value"] = r0
-        r["over_ref"] = r[val] / r0 if r0 not in (None, 0) and r[val] is not None else None
+        r["over_ref"] = _q(r[val], r0)
         r["c0_value"] = z0
-        r["over_c0"] = r[val] / z0 if z0 not in (None, 0) and r[val] is not None else None
+        r["over_c0"] = _q(r[val], z0)
+        if has_s:
+            a = s0.get((r["variant"], r["window"], r["block"], r["taps"]) + key(r))
+            b = s0.get((r["variant"], r["window"]) + ZERO_BLOCK + key(r))
+            r["s0_value"], r["over_s0"] = a, _q(r[val], a)
+            r["c0_s0_value"], r["over_c0_s0"] = b, _q(r[val], b)
 
 
 def tables(out: Path, sub: str = "cap") -> List[Dict[str, Any]]:
@@ -257,7 +323,8 @@ def tables(out: Path, sub: str = "cap") -> List[Dict[str, Any]]:
     for f in sorted((out / sub).glob("*.json")):
         d = json.loads(f.read_text("utf-8"))
         if d.get("status") != "done":
-            rows.append(dict(_head(d), kind="failed", error=d.get("error")))
+            rows.append(dict(_head(d), kind="clipped" if d.get("status") == "clipped" else "failed",
+                             error=d.get("error")))
             continue
         for r in d["rows"]:
             rows.append(dict(_head(d), kind=r["kind"],
@@ -360,7 +427,114 @@ def write_table(out: Path, sub: str = "cap") -> Path:
         w.writeheader()
         w.writerows(rows)
     print(f"wrote {f} ({len(rows)} rows)")
+    if any("tap_offset" in r for r in rows):
+        write_table_tapoff(out, rows)
+        write_table_window(out)
     return f
+
+
+def tapoff_summary(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """K3-SWP2-T, plan § 1: C_tap = the extreme over the tap offsets s of the
+    capability measured against the pre-tap base (s = 0 included, so C_tap is
+    at least the held value), once over all s and once over the s whose
+    zero-request state at taps0 + s is admissible; s* and the ratios to the
+    held value (s = 0) and to C_tap at c+0.00."""
+    grp: Dict[tuple, List[Dict[str, Any]]] = {}
+    for r in rows:
+        if r["kind"] in ("failed", "clipped") or "tap_offset" not in r:
+            continue
+        grp.setdefault((r["variant"], r["window"], r["block"], r["taps"], r["kind"], r["sign"],
+                        r["transformer"]), []).append(r)
+    out = []
+    for (v, w, b, t, kind, sign, tr), rs in grp.items():
+        rs = sorted(rs, key=lambda r: r["tap_offset"])
+        ok = [r for r in rs if r["value"] is not None]
+        adm = [r for r in ok if r.get("base_admissible_offset")]
+        held = next((r["value"] for r in rs if r["tap_offset"] == 0), None)
+
+        def best(cands):
+            if not cands:
+                return None, None, None
+            r = max(cands, key=lambda r: sign * r["value"])
+            return r["value"], r["tap_offset"], r["binding_class"]
+
+        c, s_star, bc = best(ok)
+        ca, sa, _ = best(adm)
+        out.append(dict(variant=v, window=w, block=b, taps=t, kind=kind, sign=sign, transformer=tr,
+                        held=held, C_tap=c, s_star=s_star, binding_class_star=bc, C_tap_adm=ca, s_star_adm=sa,
+                        over_held=(c / held if held not in (None, 0) and c is not None else None),
+                        n_s=len(rs), n_value=len(ok), s_admissible=" ".join(f"{r['tap_offset']:+d}" for r in adm),
+                        **{f"v_s{r['tap_offset']:+d}": r["value"] for r in rs}))
+    c0 = {(r["variant"], r["window"], r["kind"], r["sign"], r["transformer"]): r for r in out
+          if (r["block"], r["taps"]) == ZERO_BLOCK}
+    for r in out:
+        z = c0.get((r["variant"], r["window"], r["kind"], r["sign"], r["transformer"]))
+        for k in ("held", "C_tap", "C_tap_adm"):
+            x, y = r[k], (z or {}).get(k)
+            r[f"{k}_over_c0"] = x / y if y not in (None, 0) and x is not None else None
+    return out
+
+
+def write_table_tapoff(out: Path, rows: Optional[List[Dict[str, Any]]] = None) -> Path:
+    return _write(out / "swp2_tapoff.csv", tapoff_summary(rows if rows is not None else tables(out)))
+
+
+def window_summary(out: Path, sub: str = "cap") -> List[Dict[str, Any]]:
+    """K3-SWP2-T window view (author 2026-11-16, daily log 2026-11-15_k3_swp2_tapoff § 4 A):
+    per (variant, window, block) the E1 window [E1-, E1+] against the tap
+    offset s, its width W(s) = E1+ - E1-, the widest admissible window W* at
+    s* (``edge``: s* at the end of the offsets run), and the re-centred offset
+    s_c, at which the mean zero-request MV voltage of the couplers is closest
+    to that of the same variant and window at c+0.00, s = 0."""
+    import numpy as np
+    task: Dict[tuple, Dict[int, Dict[str, Any]]] = {}
+    for f in sorted((out / sub).glob("*__s*.json")):
+        d = json.loads(f.read_text("utf-8"))
+        if d.get("status") != "done" or "tap_offset" not in d:
+            continue
+        b = d.get("boundary") or {}
+        e1 = {r["sign"]: r for r in d["rows"] if r["kind"] == "E1"}
+        imp, exp_ = (e1.get(+1) or {}).get("value"), (e1.get(-1) or {}).get("value")
+        task.setdefault((d["variant"], d["window"], d["block"], d["taps"]), {})[int(d["tap_offset"])] = dict(
+            imp=imp, exp=exp_, width=(imp - exp_ if imp is not None and exp_ is not None else None),
+            adm=bool(b.get("base_admissible")), mv=float(np.mean(b["vm_mv_offset"])) if b.get("vm_mv_offset") else None,
+            bind_imp=_bind_class((e1.get(+1) or {}).get("binding")),
+            bind_exp=_bind_class((e1.get(-1) or {}).get("binding")))
+    rows = []
+    for (v, w, blk, t), by_s in sorted(task.items()):
+        S = sorted(by_s)
+        z = (task.get((v, w) + ZERO_BLOCK) or {}).get(0)
+        cand = [s for s in S if by_s[s]["width"] is not None and by_s[s]["adm"]]
+        s_star = max(cand, key=lambda s: by_s[s]["width"]) if cand else None
+        mv_ok = [s for s in S if by_s[s]["mv"] is not None and z is not None and z["mv"] is not None]
+        s_c = min(mv_ok, key=lambda s: (abs(by_s[s]["mv"] - z["mv"]), abs(s))) if mv_ok else None
+        h, st, c = by_s.get(0, {}), by_s.get(s_star, {}), by_s.get(s_c, {})
+        row = dict(variant=v, window=w, block=blk, taps=t, s_min=S[0], s_max=S[-1],
+                   W0=h.get("width"), imp0=h.get("imp"), exp0=h.get("exp"),
+                   W_star=st.get("width"), s_star=s_star, edge=s_star in (S[0], S[-1]),
+                   imp_star=st.get("imp"), exp_star=st.get("exp"),
+                   bind_imp_star=st.get("bind_imp"), bind_exp_star=st.get("bind_exp"),
+                   s_c=s_c, dmv_c=(c["mv"] - z["mv"]) if s_c is not None else None,
+                   W_c=c.get("width"), imp_c=c.get("imp"), exp_c=c.get("exp"),
+                   s_admissible=" ".join(f"{s:+d}" for s in S if by_s[s]["adm"]),
+                   **{f"W_s{s:+d}": by_s[s]["width"] for s in S})
+        rows.append(row)
+    c0 = {(r["variant"], r["window"]): r for r in rows if (r["block"], r["taps"]) == ZERO_BLOCK}
+
+    def _q(x, y):
+        return x / y if y not in (None, 0) and x is not None else None
+
+    for r in rows:
+        z = c0.get((r["variant"], r["window"]), {})
+        r.update(W0_over_c0=_q(r["W0"], z.get("W0")), W_star_over_c0=_q(r["W_star"], z.get("W_star")),
+                 W_c_over_c0s0=_q(r["W_c"], z.get("W0")), imp_c_over_c0s0=_q(r["imp_c"], z.get("imp0")),
+                 exp_c_over_c0s0=_q(r["exp_c"], z.get("exp0")), imp0_over_c0=_q(r["imp0"], z.get("imp0")),
+                 exp0_over_c0=_q(r["exp0"], z.get("exp0")))
+    return rows
+
+
+def write_table_window(out: Path) -> Path:
+    return _write(out / "swp2_window.csv", window_summary(out))
 
 
 def write_table_body(out: Path) -> Path:
@@ -408,7 +582,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                          "(K3-ROB declaration check: line and coupler outages)")
     ap.add_argument("--blocks", default="main",
                     help="boundary blocks: main (8 blocks, taps held), relay (7 non-zero blocks, coupler "
-                         "relays re-settle), or <block>:<taps>,... (with --dev-out only)")
+                         "relays re-settle), tapoff (c-0.02, c+0.00, c+0.02 held), zero (c+0.00 held), "
+                         "or <block>:<taps>,... (with --dev-out only)")
+    ap.add_argument("--tap-offsets", default=None,
+                    help="K3-SWP2-T: common offset of all coupler tap positions in steps, applied after "
+                         "the boundary shift; common3 = -3..+3, common6 = -6..+6 or a comma list (problem cap, taps held). "
+                         "Default: no offset axis")
     a = ap.parse_args(argv)
     if a.table is not None:
         _writer(a.problem)(a.table)
@@ -434,8 +613,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         ap.error("a --blocks list only with --dev-out")
     try:
         blocks = parse_blocks(a.blocks)
+        offsets = parse_tap_offsets(a.tap_offsets)
     except ValueError as exc:
         ap.error(str(exc))
+    tapoff = offsets != [None]
+    if tapoff and (a.problem != "cap" or any(t != "held" for _, t in blocks)):
+        ap.error("--tap-offsets only with --problem cap and taps held")
 
     def _go(out: Path) -> Dict[str, int]:
         (out / "ops.json").write_text(json.dumps({w: ops[w] for w in windows}, indent=1, default=str),
@@ -444,7 +627,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             {n: dict(v, edits=[[e, kw] for e, kw in v["edits"]],
                      fields=sorted(f"{t}.{c}" for t, c in v2.allowed_fields(n)))
              for n, v in v2.ALL.items() if n in variants}, indent=1, default=list), encoding="utf-8")
-        counts = simulate(out, ops, variants, windows, a.jobs, a.problem, blocks)
+        counts = simulate(out, ops, variants, windows, a.jobs, a.problem, blocks, offsets)
         _writer(a.problem)(out)
         return counts
 
@@ -457,8 +640,14 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     from experiments.ch_12_case3_sts_support import k3_swp2_cap as ka, opf_rect as orc
     snap = _snapshot(ops[windows[0]]["path"])
     bshift = list(blocks) != [ZERO_BLOCK]
+    tap_param = {} if not tapoff else {
+        "tap_offset": "common offset of all coupler tap positions in steps, applied after the boundary "
+                      "shift; capability measured against the base flows at the captured taps "
+                      "(q_base_taps0); s = 0 included, so C_tap >= C_held",
+        "tap_offsets": offsets}
     with start_thesis_run(
-            __file__, target=TARGET, feeds=FEEDS_BSHIFT if bshift else FEEDS, config=snap["config"],
+            __file__, target=TARGET_TAPOFF if tapoff else TARGET,
+            feeds=FEEDS_TAPOFF if tapoff else (FEEDS_BSHIFT if bshift else FEEDS), config=snap["config"],
             paramset=_v.PARAMSET,
             parameters={
                 "sts": snap["sts_id"], "ops": {w: ops[w].get("start") for w in windows},
@@ -487,13 +676,21 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                          "coupler_relay_tol_pu, created on the isolated net), one run_control power "
                          "flow with IBG Q at the captured outputs, then held",
                 "zones": f"1-Mvar injection probes on the {ZONE_WINDOW} reference at zero shift",
+                **tap_param,
                 "s_base_mva": orc.S_BASE, "jobs": a.jobs, "host": socket.gethostname()},
             time_series="2 captured anchors W6, W2 (run 0004), profiles held (fixed boundary)",
             note=a.note, tag=a.tag, resume=a.run_dir) as run:
         counts = _go(run.root)
-        run.describe_output(f"{_sub(a.problem)}/", "<variant>__<window>__<block>__<taps>.json: Layer A "
+        run.describe_output(f"{_sub(a.problem)}/", "<variant>__<window>__<block>__<taps>"
+                            + ("__s<+n>" if tapoff else "") + ".json: Layer A "
                             "problems, every start, accepted optimum, binding limits, acceptance power "
-                            "flow, boundary block and zero-request state")
+                            "flow, boundary block and zero-request state"
+                            + ("; tap offset, pre-tap and offset base flows" if tapoff else ""))
+        if tapoff:
+            run.describe_output("swp2_tapoff.csv", "C_tap per variant, window, block and problem: extreme "
+                                "over the tap offsets (all s, admissible s), s*, ratios to held and c+0.00")
+            run.describe_output("swp2_window.csv", "E1 window per variant, window and block: width against s, "
+                                "widest admissible window W* at s* (edge flag), re-centred offset s_c, ratios")
         run.describe_output("zones.json", "STS bus -> coupler position (transformer zone)")
         run.describe_output("variants.json", "variant registry (swp2_variants.VARIANTS)")
         run.describe_output(dict(e4="swp2_e4.csv", frontier="swp2_frontier.csv, swp2_capability.csv",

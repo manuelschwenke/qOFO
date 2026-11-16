@@ -103,7 +103,17 @@ def layer_a_net(snapshot: Dict[str, Any], band: Optional[tuple] = None,
     (angles kept; position 0, 1, 2 = transformers 1, 2, 3, 3 = an added fourth);
     ``snapshot["boundary_taps"]`` = "held" (taps at the captured positions) or
     "relay" (the coupler tap relays re-settle once after the shift, then held).
-    ``sets.boundary`` records the block, the taps and the zero-request state."""
+    ``sets.boundary`` records the block, the taps and the zero-request state.
+
+    Common tap offset (K3-SWP2-T, docs/architecture/2026-11-15_ch11_k3_swp2_tap_offset_plan.md,
+    optional): ``snapshot["tap_offset"]`` = s adds s steps to the tap position
+    of every coupler after the boundary shift (taps held only).  The base
+    interface flows are taken at the captured taps first (``q_base_taps0``);
+    ``sets.q_base`` stays at them, so every capability is measured against the
+    state in which the request arrives.  The flows of the offset state are
+    recorded as ``q_base_offset`` and ``dq_tap_offset``; ``base_admissible``
+    refers to the offset state.  An offset outside the tap range raises
+    ``TapOffsetClipped`` (the task records it and solves nothing)."""
     from experiments.ch_12_case3_sts_support.sts_boundary import isolate
     hv = snapshot["hv"]
     net = isolate(snapshot)
@@ -151,6 +161,15 @@ def layer_a_net(snapshot: Dict[str, Any], band: Optional[tuple] = None,
     sets = Sets(ibg=[int(s) for s in hv.sgen_indices], trafos=trafos, ext=ext,
                 v_buses=[int(b) for b in hv.bus_indices], lines=lines,
                 band=band if band is not None else _band(snapshot))
+    s_off = snapshot.get("tap_offset")
+    taps0_state = None
+    if s_off is not None:
+        if taps != "held":
+            raise ValueError("tap_offset: taps 'held' only")
+        base_state(net, sets)                                    # base flows at the captured taps
+        taps0_state = (sets.q_base.copy(), sets.p_base.copy(),
+                       [float(net.res_bus.at[int(net.trafo3w.at[t, "mv_bus"]), "vm_pu"]) for t in trafos])
+        _apply_tap_offset(net, trafos, int(s_off), bnd)
     base_state(net, sets)
     vm = net.res_bus.loc[sets.v_buses, "vm_pu"].astype(float)
     acc = accept(net, sets, {s: float(net.res_sgen.at[s, "q_mvar"]) for s in sets.ibg}, sets.q_base)
@@ -158,11 +177,37 @@ def layer_a_net(snapshot: Dict[str, Any], band: Optional[tuple] = None,
                base_admissible=bool(acc["ok"]), base_reason=acc.get("reason", ""),
                base_v_margin=acc.get("v_margin_min"), base_line_max=acc.get("line_loading_max"),
                base_winding_max=acc.get("winding_loading_max"))
+    if taps0_state is not None:
+        q0, p0, vmv0 = taps0_state
+        bnd.update(q_base_taps0=q0.tolist(), q_base_offset=sets.q_base.tolist(),
+                   dq_tap_offset=(sets.q_base - q0).tolist(), vm_mv_taps0=vmv0,
+                   vm_mv_offset=[float(net.res_bus.at[int(net.trafo3w.at[t, "mv_bus"]), "vm_pu"])
+                                 for t in trafos])
+        sets.q_base, sets.p_base = q0, p0                       # measured against the pre-tap base
     sets.boundary = bnd
     if repro0 is not None:
         return net, sets, repro0
     d = np.abs(sets.q_base - q_snap)
     return net, sets, (float(np.nanmax(d)) if np.isfinite(d).any() else float("nan"))
+
+
+class TapOffsetClipped(ValueError):
+    """A common tap offset would leave the tap range of a coupler."""
+
+
+def _apply_tap_offset(net, trafos: Sequence[int], s: int, bnd: Dict[str, Any]) -> None:
+    """Add the common offset ``s`` to the tap position of every coupler.  Out
+    of range: ``TapOffsetClipped`` (the problem would be a different one)."""
+    before = [int(net.trafo3w.at[t, "tap_pos"]) for t in trafos]
+    after = [p + s for p in before]
+    lo = [int(net.trafo3w.at[t, "tap_min"]) for t in trafos]
+    hi = [int(net.trafo3w.at[t, "tap_max"]) for t in trafos]
+    bnd.update(tap_offset=s, tap_pos_taps0=before, tap_pos_offset=after,
+               clipped=any(a < l or a > h for a, l, h in zip(after, lo, hi)))
+    if bnd["clipped"]:
+        raise TapOffsetClipped(f"tap offset {s:+d}: positions {after} outside {list(zip(lo, hi))}")
+    for t, a in zip(trafos, after):
+        net.trafo3w.at[t, "tap_pos"] = a
 
 
 def _relay(net, trafos: Sequence[int], cfg) -> Dict[str, Any]:
@@ -495,9 +540,11 @@ def _zero_feasible(net, sets: Sets, env, g, sp) -> None:
     be held by an admissible state: true if the base itself is admissible,
     else an OPF with every interface held at base (no objective).  The
     capability is measured from ``q_base`` either way (K3-SWP2-B: an
-    inadmissible base is recorded, never replaced)."""
+    inadmissible base is recorded, never replaced).  With a non-zero tap
+    offset ``q_base`` is the pre-tap flow, which the offset state does not
+    carry, so the OPF is always solved."""
     b = sets.boundary
-    if b.get("base_admissible", True):
+    if b.get("base_admissible", True) and not b.get("tap_offset"):
         b["zero_feasible"] = True
         return
     n_t = len(sets.trafos)

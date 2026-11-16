@@ -668,7 +668,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         ap.error(f"unknown variants {unknown}")
     if a.problem in ("body", *MAXBODY_PROBLEMS) and a.windows == ",".join(WINDOWS):
         windows = ["W6"]                                 # the body is computed at W6 only
-    if a.dev_out is None and (a.variants or (tuple(windows) != WINDOWS and a.problem != "body")):
+    if a.dev_out is None and (a.variants or (tuple(windows) != WINDOWS and a.problem not in ("body", *MAXBODY_PROBLEMS))):
         ap.error("--variants/--windows only with --dev-out")
     if a.dev_out is None and a.blocks not in BLOCK_PRESETS:
         ap.error("a --blocks list only with --dev-out")

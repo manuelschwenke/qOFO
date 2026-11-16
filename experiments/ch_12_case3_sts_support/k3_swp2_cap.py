@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import itertools
 import json
 import time
 from dataclasses import dataclass, field
@@ -253,12 +254,17 @@ def envelope(net, sets: Sets) -> Dict[int, tuple]:
     return out
 
 
-def state_from_v(net, g: orc.Grid, sets: Sets, V: np.ndarray, q_ibg: Dict[int, float]) -> Dict[str, Any]:
-    """Interface flows, monitored voltages and loadings (%) of a model solution."""
+def state_from_v(net, g: orc.Grid, sets: Sets, V: np.ndarray, q_ibg: Dict[int, float],
+                 taps: Optional[Dict[int, tuple]] = None) -> Dict[str, Any]:
+    """Interface flows, monitored voltages and loadings (%) of a model solution.
+    ``taps``: free taps of the solution, {position j: (s_j, w_j)}."""
+    rw = {}
+    for j, (_, w) in (taps or {}).items():
+        rw[orc.trafo3w_terminals(net, g, sets.trafos[j])["hv"][0]] = w
     q_if, p_if = [], []
     for t in sets.trafos:
         r, end = orc.trafo3w_terminals(net, g, t)["hv"]
-        _, s = orc._flows(g, V, r, end)
+        _, s = orc._flows(g, V, r, end, rw.get(r))
         q_if.append(s.imag * orc.S_BASE)
         p_if.append(s.real * orc.S_BASE)
     line = {}
@@ -267,7 +273,7 @@ def state_from_v(net, g: orc.Grid, sets: Sets, V: np.ndarray, q_ibg: Dict[int, f
         line[li] = max(line.get(li, 0.0), 100.0 * abs(i) / imax)
     wind = {}
     for r, end, imax, t in orc.winding_limits(net, g, sets.trafos):
-        i, _ = orc._flows(g, V, r, end)
+        i, _ = orc._flows(g, V, r, end, rw.get(r))
         wind[t] = max(wind.get(t, 0.0), 100.0 * abs(i) / imax)
     return dict(q_iface=q_if, p_iface=p_if, q_ibg=dict(q_ibg),
                 vm={int(b): float(abs(V[int(g.lk[int(b)])])) for b in sets.v_buses},
@@ -297,13 +303,18 @@ def binding(st: Dict[str, Any], sets: Sets, env: Dict[int, tuple]) -> List[str]:
     return out
 
 
-def accept(net, sets: Sets, q_ibg: Dict[int, float], q_opf: Sequence[float]) -> Dict[str, Any]:
+def accept(net, sets: Sets, q_ibg: Dict[int, float], q_opf: Sequence[float],
+           taps: Optional[Dict[int, tuple]] = None) -> Dict[str, Any]:
     """Independent pandapower power flow with the IBG outputs fixed at
-    ``q_ibg``; the admissibility rule of metrics_sts and the reproduction of
-    the interface flows ``q_opf``."""
+    ``q_ibg`` (and the coupler taps moved by the free offsets ``taps``,
+    {position j: (s_j, w_j)}, fractional positions allowed); the admissibility
+    rule of metrics_sts and the reproduction of the interface flows ``q_opf``."""
     n = copy.deepcopy(net)
     for s, q in q_ibg.items():
         n.sgen.at[s, "q_mvar"] = float(q)
+    for j, (sj, _) in (taps or {}).items():
+        t = sets.trafos[j]
+        n.trafo3w.at[t, "tap_pos"] = float(n.trafo3w.at[t, "tap_pos"]) + float(sj)
     try:
         pp.runpp(n, calculate_voltage_angles=True)
     except Exception as exc:  # noqa: BLE001 -- recorded, the point is rejected
@@ -356,11 +367,16 @@ def starts(net, sets: Sets, env: Dict[int, tuple], g: orc.Grid, seed: int = 0):
 def solve(net, sets: Sets, env: Dict[int, tuple], cost: Sequence[float],
           hold: Optional[Dict[int, float]] = None, grid: Optional[orc.Grid] = None,
           start_points=None, ipopt_options: Optional[Dict[str, Any]] = None,
-          total: Optional[float] = None, v_target: Optional[Dict[int, float]] = None) -> Dict[str, Any]:
+          total: Optional[float] = None, v_target: Optional[Dict[int, float]] = None,
+          free_taps: Optional[Dict[int, tuple]] = None, common_taps: bool = False) -> Dict[str, Any]:
     """One OPF, minimise sum_j cost_j * Q_j (interface import, Mvar) with the
     interfaces in ``hold`` (position -> Mvar) held: Ipopt from every start,
     each optimum checked by the acceptance power flow; the best accepted
     optimum, the values of all starts and their spread.
+
+    ``free_taps`` {position j: (s_lo, s_hi)}: the coupler tap offsets are
+    continuous variables (``opf_rect.build``); a start may then carry its own
+    offsets as a fourth element {j: s_init} (its voltages solved at them).
 
     Gurobi's global solve (``opf_rect.solve``, NonConvex=2) was tried first on
     W6 E1 import: after 60 s its incumbent was still near the base point with
@@ -369,10 +385,16 @@ def solve(net, sets: Sets, env: Dict[int, tuple], cost: Sequence[float],
     sp = start_points if start_points is not None else starts(net, sets, env, g)
     t0 = time.perf_counter()
     tried, best = [], None
-    for name, v0, q0 in sp:
+    for start in sp:
+        name, v0, q0 = start[:3]
+        ft = None
+        if free_taps:
+            s_init = start[3] if len(start) > 3 else {}
+            ft = {j: (lo, hi, float(s_init.get(j, 0.0))) for j, (lo, hi) in free_taps.items()}
         m = orc.build(net, g, ibg_bounds=env, v_buses=sets.v_buses, band=sets.band, lines=sets.lines,
                       trafos=sets.trafos, cost=cost, hold=hold, hold_tol_mvar=HOLD_TOL_MVAR,
-                      v_init=v0, q_init=q0, total=total, v_target=v_target)
+                      v_init=v0, q_init=q0, total=total, v_target=v_target,
+                      **(dict(free_taps=ft, common_taps=common_taps) if ft else {}))
         try:
             info = orc.solve_ipopt(m, ipopt_options)
         except Exception as exc:  # noqa: BLE001
@@ -380,11 +402,14 @@ def solve(net, sets: Sets, env: Dict[int, tuple], cost: Sequence[float],
         rec = dict(start=name, status=info.get("status"), runtime_s=info.get("runtime_s"))
         if info.get("sol_count"):
             V, q = orc.solution(m, g)
-            st = state_from_v(net, g, sets, V, q)
-            acc = accept(net, sets, q, st["q_iface"])
+            taps = orc.taps_solution(m) or None
+            st = state_from_v(net, g, sets, V, q, taps)
+            acc = accept(net, sets, q, st["q_iface"], taps)
             rec.update(obj=info["obj"], q_iface=st["q_iface"], accepted=acc["ok"], reason=acc["reason"])
+            if taps:
+                rec["taps"] = {int(j): s for j, (s, _) in taps.items()}
             if acc["ok"] and (best is None or info["obj"] < best["obj"] - 1e-12):
-                best = dict(obj=info["obj"], start=name, V=V, q=q, st=st, acc=acc)
+                best = dict(obj=info["obj"], start=name, V=V, q=q, st=st, acc=acc, taps=taps)
         tried.append(rec)
     out = dict(starts=tried, wall_s=time.perf_counter() - t0)
     if best is None:
@@ -395,6 +420,8 @@ def solve(net, sets: Sets, env: Dict[int, tuple], cost: Sequence[float],
                accept=best["acc"],
                vm_ext=[float(abs(best["V"][int(g.lk[int(net.ext_grid.at[e, "bus"])])])) for e in sets.ext],
                **best["st"])
+    if best.get("taps"):
+        out["taps"] = [float(best["taps"][j][0]) if j in best["taps"] else 0.0 for j in range(len(sets.trafos))]
     return out
 
 
@@ -672,6 +699,164 @@ def body(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
     return dict(label=label, repro_mvar=repro, model_check=chk, q_base=sets.q_base.tolist(),
                 positions=positions, boundary=sets.boundary, n_dir=n_dir, chunk=chunk,
                 n_chunks=n_chunks, rows=rows)
+
+
+# --- maximum deliverable shape (K3-SWP2-T, author 2026-11-16: "show the enlarged body ... as a maximum
+# deliverable shape when all actuators would be used to their maximum")
+#: start offsets of the free-tap multistart besides the captured taps (common, steps)
+TAP_START_OFFSETS = (-3, 3)
+#: magnitude of the direction-aware start offset (steps)
+TAP_START_DIR = 3
+
+
+def net_at_taps(net, sets: Sets, offsets: Dict[int, float]):
+    """Copy of ``net`` with coupler j moved by ``offsets[j]`` steps (IBG Q
+    unchanged) and its power flow solved; None if it fails."""
+    n = copy.deepcopy(net)
+    for j, s in offsets.items():
+        t = sets.trafos[j]
+        n.trafo3w.at[t, "tap_pos"] = float(n.trafo3w.at[t, "tap_pos"]) + float(s)
+    try:
+        pp.runpp(n, calculate_voltage_angles=True)
+    except Exception:  # noqa: BLE001 -- start dropped
+        return None
+    return n
+
+
+def tap_start(net, sets: Sets, g: orc.Grid, name: str, offsets: Dict[int, float]):
+    """A free-tap start: the power flow at the given offsets, IBGs at their base outputs."""
+    from pandapower.pypower.idx_bus import VA, VM
+    n = net_at_taps(net, sets, offsets)
+    if n is None or n._ppc["bus"].shape[0] != g.nb:
+        return None
+    bus = n._ppc["bus"]
+    return (name, bus[:, VM].real * np.exp(1j * np.deg2rad(bus[:, VA].real)),
+            {s: float(net.res_sgen.at[s, "q_mvar"]) for s in sets.ibg}, dict(offsets))
+
+
+def tap_ranges(net, sets: Sets) -> Dict[int, tuple]:
+    """Offset range (steps) of every coupler: its full tap range from the present position."""
+    return {j: (float(net.trafo3w.at[t, "tap_min"]) - float(net.trafo3w.at[t, "tap_pos"]),
+                float(net.trafo3w.at[t, "tap_max"]) - float(net.trafo3w.at[t, "tap_pos"]))
+            for j, t in enumerate(sets.trafos)}
+
+
+def maxbody(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
+            ref_trafos: Optional[Sequence[int]] = None, n_dir: int = BODY_DIRECTIONS,
+            chunk: int = 0, n_chunks: int = 1, mode: str = "individual") -> Dict[str, Any]:
+    """Maximum deliverable shape: the 3-D body of ``body`` with the coupler
+    taps as continuous decision variables over their full range (``mode``
+    individual: one offset per coupler; common: one offset for all), measured
+    against the base flows at the captured taps.  Per direction: the support
+    point with continuous taps (upper envelope) and, re-solved with the IBGs
+    only at every floor/ceil combination of those taps, the best support point
+    with whole tap steps (``dq_int``, a lower bound of the integer optimum).
+    Chunk 0 also solves E1 +/- and E2 j +/- (others held at the pre-tap
+    flows) the same way (``axes``): the individual capability with taps.
+    The union over tap positions is not available at one operating point:
+    each direction has its own taps."""
+    if mode not in ("individual", "common"):
+        raise ValueError(f"maxbody mode {mode!r}")
+    net, sets, repro, env, g, chk, positions, sp = _setup(snapshot, label, ref_trafos)
+    n_t = len(sets.trafos)
+    own = [positions.index(k) for k in range(3)]
+    hold_body = {k: float(sets.q_base[k]) for k in range(n_t) if k not in own}
+    rng = tap_ranges(net, sets)
+    common = mode == "common"
+    fixed_starts = [s for s in (tap_start(net, sets, g, f"tap{o:+d}", {j: float(o) for j in range(n_t)})
+                                for o in TAP_START_OFFSETS) if s is not None]
+    cache: Dict[tuple, Any] = {}
+
+    def one(cost: Sequence[float], hold_d: Optional[Dict[int, float]]) -> Dict[str, Any]:
+        """Continuous-tap optimum along ``cost`` and the best whole-step one."""
+        c = np.asarray(cost, dtype=float)
+        # direction-aware start: a lower tap at j raises the import at j (2026-11-16 power-flow probe)
+        if common:
+            o = -TAP_START_DIR * float(np.sign(-c.sum())) if abs(c.sum()) > 1e-9 else 0.0
+            d_off = {j: o for j in range(n_t)}
+        else:
+            sc = max(float(np.max(np.abs(c))), 1e-9)
+            d_off = {j: float(np.clip(np.round(TAP_START_DIR * c[j] / sc), *rng[j])) for j in range(n_t)}
+        ds = tap_start(net, sets, g, "tapdir", d_off)
+        sp_i = [(n, v, q, {}) for n, v, q in sp] + fixed_starts + ([ds] if ds is not None else [])
+        r = solve(net, sets, env, list(cost), hold=hold_d or None, grid=g, start_points=sp_i,
+                  free_taps=rng, common_taps=common)
+        dq = (np.asarray(r["q_iface"]) - sets.q_base) if r.get("converged") else None
+        out = dict(dq_all=None if dq is None else dq.tolist(), taps=r.get("taps"), binding=r.get("binding"),
+                   n_accepted=sum(1 for t in r["starts"] if t.get("accepted")), best_start=r.get("best_start"),
+                   reason=r.get("reason", ""),
+                   start_values={t["start"]: (float(np.dot(np.asarray(t["q_iface"]) - sets.q_base, -c))
+                                              if "q_iface" in t and t.get("accepted") else None) for t in r["starts"]})
+        if r.get("taps") is None:
+            return out
+        # whole tap steps: every floor/ceil combination of the continuous offsets (at most 2^3; plain
+        # rounding can be infeasible at the band, dev check 2026-11-16); the best accepted one
+        opts = [sorted({int(np.floor(x + 1e-9)), int(np.ceil(x - 1e-9))}) for x in r["taps"]]
+        cands = sorted(set(itertools.product(*opts)))
+        if common:
+            cands = [k for k in cands if len(set(k)) == 1]
+        best_i, tried_i = None, 0
+        for key in cands:
+            if key not in cache:
+                n_i = net_at_taps(net, sets, {j: float(s) for j, s in enumerate(key)})
+                if n_i is None:
+                    cache[key] = None
+                else:
+                    g_i = orc.grid_from_net(n_i, sets.ibg)
+                    cache[key] = (n_i, g_i, starts(n_i, sets, env, g_i))
+            if cache[key] is None:
+                continue
+            n_i, g_i, sp_int = cache[key]
+            ri = solve(n_i, sets, env, list(cost), hold=hold_d or None, grid=g_i, start_points=sp_int)
+            tried_i += 1
+            if ri.get("converged"):
+                obj_i = float(np.dot(cost, ri["q_iface"]))
+                if best_i is None or obj_i < best_i[2] - 1e-9:
+                    best_i = (key, ri, obj_i)
+        out.update(n_int_candidates=len(cands), n_int_solved=tried_i)
+        if best_i is not None:
+            key, ri, _ = best_i
+            out.update(taps_int=list(key), dq_all_int=(np.asarray(ri["q_iface"]) - sets.q_base).tolist(),
+                       binding_int=ri.get("binding"), reason_int="")
+        else:
+            out.update(taps_int=None, dq_all_int=None, reason_int="no floor/ceil tap combination accepted")
+        return out
+
+    D = body_directions(n_dir)
+    rows = []
+    for i in range(chunk, n_dir, n_chunks):
+        cost = [0.0] * n_t
+        for j, k in enumerate(own):
+            cost[k] = -float(D[i, j])
+        o = one(cost, hold_body)
+        o["dq"] = None if o["dq_all"] is None else [float(o["dq_all"][k]) for k in own]
+        if "dq_all_int" in o:
+            o["dq_int"] = None if o["dq_all_int"] is None else [float(o["dq_all_int"][k]) for k in own]
+        rows.append(dict(i=i, d=D[i].tolist(), **o))
+    axes = []
+    if chunk == 0:
+        for pb in problems(n_t):
+            if pb["kind"] == "E3":
+                continue
+            hold_d = ({k: float(sets.q_base[k]) for k in range(n_t) if k != pb["j"]}
+                      if pb["kind"] == "E2" else None)
+            o = one(pb["cost"], hold_d)
+
+            def val(dq, pb=pb):
+                if dq is None:
+                    return None
+                return float(np.sum(dq)) if pb["kind"] == "E1" else float(dq[pb["j"]])
+
+            axes.append(dict(kind=pb["kind"], sign=pb["sign"], j=pb["j"],
+                             transformer=(None if pb["j"] is None else positions[pb["j"]] + 1),
+                             value=val(o["dq_all"]), value_int=val(o.get("dq_all_int")), **o))
+    if verbose:
+        print(f"  [{label}] maxbody {mode} chunk {chunk}/{n_chunks}: "
+              f"{sum(1 for x in rows if x['dq'] is not None)}/{len(rows)} directions", flush=True)
+    return dict(label=label, repro_mvar=repro, model_check=chk, q_base=sets.q_base.tolist(),
+                positions=positions, boundary=sets.boundary, n_dir=n_dir, chunk=chunk,
+                n_chunks=n_chunks, mode=mode, tap_ranges={int(j): list(v) for j, v in rng.items()},
+                rows=rows, axes=axes)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:

@@ -53,6 +53,11 @@ REGION_SET = ("ref", "Z0.5", "Z2", "X0.5", "X2", "Q0.5", "Q2", "split_bal", "spl
 BODY_SET = ("ref", "Z0.5", "Z2", "split_conc", "dist_near", "dist_far")
 #: variants whose 3-D body is computed at common tap offsets (K3-SWP2-T, author 2026-11-16)
 TBODY_SET = ("ref", "Z0.5")
+#: maximum deliverable shape: body with the coupler taps free (K3-SWP2-T, author 2026-11-16)
+MAXBODY_SET = ("ref", "split_conc_T1", "Z0.5")
+#: chunks of directions per variant for the maxbody problems (about 2.5 x the cost of body)
+MAXBODY_CHUNKS = 8
+MAXBODY_PROBLEMS = {"maxbody": "individual", "maxbody_common": "common"}
 #: chunks of directions per variant and window (problem body), so that all workers are used
 BODY_CHUNKS = 4
 FEEDS = ["fig:case_sts:map", "tab:case_sts:sweep"]
@@ -175,8 +180,11 @@ def _task(variant: str, window: str, block: str, taps: str, path: str, zones: Di
         var["boundary_taps"] = taps
         if s is not None:
             var["tap_offset"] = s
-        fn = dict(e4=ka.e4, frontier=ka.frontier, region=ka.region, body=ka.body).get(problem, ka.capability)
+        fn = dict(e4=ka.e4, frontier=ka.frontier, region=ka.region, body=ka.body,
+                  maxbody=ka.maxbody, maxbody_common=ka.maxbody).get(problem, ka.capability)
         kw = dict(chunk=chunk, n_chunks=BODY_CHUNKS) if problem == "body" else {}
+        if problem in MAXBODY_PROBLEMS:
+            kw = dict(chunk=chunk, n_chunks=MAXBODY_CHUNKS, mode=MAXBODY_PROBLEMS[problem])
         res = fn(var, label=_fname(variant, window, block, taps, None, s)[:-5], verbose=False,
                  ref_trafos=[int(t) for t in snap["hv"].coupling_trafo_indices], **kw)
         res.update(status="done", **tag)
@@ -208,7 +216,7 @@ def task_list(variants: Sequence[str], windows: Sequence[str], blocks: Sequence[
 
 def _sub(problem: str) -> str:
     return {"e4": "cap_e4", "frontier": "cap_frontier", "region": "cap_region",
-            "body": "cap_body"}.get(problem, "cap")
+            "body": "cap_body", "maxbody": "cap_maxbody", "maxbody_common": "cap_maxbody_common"}.get(problem, "cap")
 
 
 def simulate(out: Path, ops: Dict[str, Any], variants: Sequence[str], windows: Sequence[str],
@@ -225,7 +233,8 @@ def simulate(out: Path, ops: Dict[str, Any], variants: Sequence[str], windows: S
     for w in windows:                                    # guard before anything is solved
         v2.guard(_snapshot(ops[w]["path"]), zones, variants)
     print(f"guard: {len(variants)} variants x {len(windows)} windows controlled; zones {zones}", flush=True)
-    chunks = list(range(BODY_CHUNKS)) if problem == "body" else [None]
+    chunks = (list(range(BODY_CHUNKS)) if problem == "body" else
+              list(range(MAXBODY_CHUNKS)) if problem in MAXBODY_PROBLEMS else [None])
     every = task_list(variants, windows, blocks, chunks, offsets)
     tasks = [t for t in every if not (out / _sub(problem) / _fname(*t)).exists()]
     print(f"{len(tasks)} tasks ({len(every)} in the design, {len(blocks)} blocks"
@@ -557,9 +566,56 @@ def write_table_body(out: Path) -> Path:
     return _write(out / "swp2_body.csv", rows)
 
 
+def write_table_maxbody(out: Path) -> Path:
+    """One row per (variant, window, mode, direction): the support point of the
+    maximum deliverable shape with continuous taps, its tap offsets, and the
+    support point re-solved at the rounded offsets (swp2_maxbody.csv)."""
+    rows = []
+    for sub in ("cap_maxbody", "cap_maxbody_common"):
+        for f in sorted((out / sub).glob("*.json")) if (out / sub).exists() else []:
+            d = json.loads(f.read_text("utf-8"))
+            if d.get("status") != "done":
+                continue
+            for r in d["rows"]:
+                dq = r["dq"] or [None] * 3
+                tp = r.get("taps") or [None] * 3
+                dqi = r.get("dq_int") or [None] * 3
+                ti = r.get("taps_int") or [None] * 3
+                rows.append(dict(_head(d), mode=d["mode"], i=r["i"], cx=r["d"][0], cy=r["d"][1], cz=r["d"][2],
+                                 dq1=dq[0], dq2=dq[1], dq3=dq[2], tap_s1=tp[0], tap_s2=tp[1], tap_s3=tp[2],
+                                 dq1_int=dqi[0], dq2_int=dqi[1], dq3_int=dqi[2],
+                                 tap_int1=ti[0], tap_int2=ti[1], tap_int3=ti[2],
+                                 n_int_candidates=r.get("n_int_candidates"), n_int_solved=r.get("n_int_solved"),
+                                 n_accepted=r["n_accepted"], best_start=r.get("best_start"),
+                                 binding_class=_bind_class(r["binding"]),
+                                 binding_class_int=_bind_class(r.get("binding_int")),
+                                 reason=r["reason"], reason_int=r.get("reason_int", "")))
+    rows.sort(key=lambda r: (r["variant"], r["window"], r["mode"], r["i"]))
+    axes = []
+    for sub in ("cap_maxbody", "cap_maxbody_common"):
+        for f in sorted((out / sub).glob("*.json")) if (out / sub).exists() else []:
+            d = json.loads(f.read_text("utf-8"))
+            if d.get("status") != "done":
+                continue
+            for r in d.get("axes", []):
+                tp = r.get("taps") or [None] * 3
+                ti = r.get("taps_int") or [None] * 3
+                axes.append(dict(_head(d), mode=d["mode"], kind=r["kind"], sign=r["sign"],
+                                 transformer=r["transformer"], value=r["value"], value_int=r["value_int"],
+                                 tap_s1=tp[0], tap_s2=tp[1], tap_s3=tp[2],
+                                 tap_int1=ti[0], tap_int2=ti[1], tap_int3=ti[2],
+                                 n_accepted=r["n_accepted"], binding_class=_bind_class(r["binding"]),
+                                 binding_class_int=_bind_class(r.get("binding_int")),
+                                 reason=r["reason"], reason_int=r.get("reason_int", "")))
+    if axes:
+        _write(out / "swp2_maxbody_axes.csv", axes)
+    return _write(out / "swp2_maxbody.csv", rows)
+
+
 def _writer(problem: str):
     return dict(e4=write_table_e4, frontier=write_table_frontier, region=write_table_region,
-                body=write_table_body).get(problem, write_table)
+                body=write_table_body, maxbody=write_table_maxbody,
+                maxbody_common=write_table_maxbody).get(problem, write_table)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
@@ -573,16 +629,16 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--note", default="")
     ap.add_argument("--tag", default=None)
     ap.add_argument("--table", type=Path, default=None, help="write swp2_capability.csv; no solving")
-    ap.add_argument("--problem", default="cap", choices=("cap", "e4", "frontier", "region", "body"),
+    ap.add_argument("--problem", default="cap", choices=("cap", "e4", "frontier", "region", "body", "maxbody", "maxbody_common"),
                     help="cap: E1-E3; e4: minimum voltage displacement (design D-a amounts); "
                          "frontier: E1-E3 and d_V at 25-100 %% of each extreme; region: 2-D capability "
                          "regions of every transformer pair")
     ap.add_argument("--set", default="main",
-                    choices=("main", "new", "grid", "region", "body", "relay", "bregion", "rob", "tbody"),
+                    choices=("main", "new", "grid", "region", "body", "relay", "bregion", "rob", "tbody", "maxbody"),
                     help="variant set: main (registry), new (added 2026-11-13), grid (impedance x Q "
                          "range), region (subset for the 2-D regions), relay / bregion (K3-SWP2-B), rob "
                          "(K3-ROB declaration check: line and coupler outages), tbody (K3-SWP2-T: body at "
-                         "tap offsets)")
+                         "tap offsets), maxbody (maximum deliverable shape with free taps)")
     ap.add_argument("--blocks", default="main",
                     help="boundary blocks: main (8 blocks, taps held), relay (7 non-zero blocks, coupler "
                          "relays re-settle), tapoff (c-0.02, c+0.00, c+0.02 held), zero (c+0.00 held), "
@@ -604,12 +660,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     windows = [w.strip() for w in a.windows.split(",") if w.strip()]
     sets_ = dict(main=list(v2.VARIANTS), new=list(v2.NEW_2026_11_13), grid=list(v2.GRID),
                  region=list(REGION_SET), body=list(BODY_SET), relay=list(RELAY_SET),
-                 bregion=list(BREGION_SET), rob=list(ROB_SET), tbody=list(TBODY_SET))
+                 bregion=list(BREGION_SET), rob=list(ROB_SET), tbody=list(TBODY_SET),
+                 maxbody=list(MAXBODY_SET))
     variants = [v.strip() for v in a.variants.split(",") if v.strip()] or sets_[a.set]
     unknown = sorted(set(variants) - set(v2.ALL))
     if unknown:
         ap.error(f"unknown variants {unknown}")
-    if a.problem == "body" and a.windows == ",".join(WINDOWS):
+    if a.problem in ("body", *MAXBODY_PROBLEMS) and a.windows == ",".join(WINDOWS):
         windows = ["W6"]                                 # the body is computed at W6 only
     if a.dev_out is None and (a.variants or (tuple(windows) != WINDOWS and a.problem != "body")):
         ap.error("--variants/--windows only with --dev-out")
@@ -666,6 +723,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                              f"+/-{ka.E4_TOTAL_MVAR} Mvar total (split free) and +/-{ka.E4_SINGLE_MVAR} Mvar "
                              "at one transformer (others held); amounts = design D-a recommendation"
                              if a.problem == "e4" else
+                             ("maximum deliverable shape: 3-D body (192 directions, transformers 1-3) with the "
+                              "coupler tap offsets as continuous OPF variables over the full tap range ("
+                              + MAXBODY_PROBLEMS[a.problem] + "), against the base flows at the captured taps; "
+                              "each support point re-solved with the IBGs only at the offsets rounded to whole "
+                              "steps (dq_int); starts: the six IBG starts at the captured taps, common offsets "
+                              f"{list(ka.TAP_START_OFFSETS)} and a direction-aware offset of {ka.TAP_START_DIR} steps")
+                             if a.problem in MAXBODY_PROBLEMS else
                              "E1 +/- sum of interface Q (split free); E2 j+/- one transformer, others held "
                              f"+/-{ka.HOLD_TOL_MVAR} Mvar; E3 j+/- one transformer, others free"),
                 "variants": {n: dict(group=v["group"], label=v["label"],
@@ -698,7 +762,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         run.describe_output("zones.json", "STS bus -> coupler position (transformer zone)")
         run.describe_output("variants.json", "variant registry (swp2_variants.VARIANTS)")
         run.describe_output(dict(e4="swp2_e4.csv", frontier="swp2_frontier.csv, swp2_capability.csv",
-                                 region="swp2_region.csv", body="swp2_body.csv").get(
+                                 region="swp2_region.csv", body="swp2_body.csv",
+                                 maxbody="swp2_maxbody.csv", maxbody_common="swp2_maxbody.csv").get(
                                      a.problem, "swp2_capability.csv"),
                             "one row per variant, window and problem")
         print("done:", counts)

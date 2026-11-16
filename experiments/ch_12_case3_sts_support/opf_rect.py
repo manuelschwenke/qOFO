@@ -160,11 +160,41 @@ def winding_limits(net, g: Grid, trafos: Sequence[int]) -> List[Tuple[int, str, 
     return out
 
 
-def _flows(g: Grid, V: np.ndarray, r: int, end: str) -> Tuple[complex, complex]:
-    """Current (pu) and power (pu) into branch ``r`` at its ``end`` bus."""
-    I = (g.Yf if end == "f" else g.Yt)[r, :] @ V
+def _flows(g: Grid, V: np.ndarray, r: int, end: str, w: Optional[float] = None) -> Tuple[complex, complex]:
+    """Current (pu) and power (pu) into branch ``r`` at its ``end`` bus.
+    ``w``: inverse tap-ratio factor of a coupler hv branch whose tap is free
+    (see ``tap_scale``); None = the matrices as built."""
     b = g.f_bus[r] if end == "f" else g.t_bus[r]
+    if w is None:                                   # unchanged path of all runs before K3-SWP2-T free taps
+        I = (g.Yf if end == "f" else g.Yt)[r, :] @ V
+        return complex(I), complex(V[b] * np.conj(I))
+    row = (g.Yf if end == "f" else g.Yt)[r, :].tocoo()
+    I = 0j
+    for c, y in zip(row.col, row.data):
+        I += complex(y) * tap_scale(g, r, end, int(c), w) * V[c]
     return complex(I), complex(V[b] * np.conj(I))
+
+
+def tap_scale(g: Grid, r: int, end: str, col: int, w):
+    """Factor of the admittance entry (branch ``r``, ``end`` row, bus ``col``)
+    when the ratio of the branch's from side changes from tau0 to tau0 / w
+    (pandapower's tap on the hv side of a trafo3w, verified 2026-11-16 against
+    makeYbus at other tap positions: only Yff ~ w^2 and Yft, Ytf ~ w change).
+    ``w`` may be a float or a Pyomo expression; None = 1."""
+    if w is None:
+        return 1.0
+    f, t = int(g.f_bus[r]), int(g.t_bus[r])
+    if end == "f":
+        return w * w if col == f else (w if col == t else 1.0)
+    return w if col == f else 1.0
+
+
+def tap_w(net, t: int, s: float) -> float:
+    """Inverse ratio factor w of coupler ``t`` at a tap offset ``s`` (steps)
+    from its present position: tau(s) / tau0 = (1 + (n0 + s) d) / (1 + n0 d)."""
+    n0 = float(net.trafo3w.at[t, "tap_pos"]) - float(net.trafo3w.at[t, "tap_neutral"])
+    d = float(net.trafo3w.at[t, "tap_step_percent"]) / 100.0
+    return (1.0 + n0 * d) / (1.0 + (n0 + s) * d)
 
 
 def _load_pq(ld, vm: float) -> complex:
@@ -212,12 +242,19 @@ def build(net, g: Grid, *, ibg_bounds: Dict[int, Tuple[float, float]], v_buses: 
           cost: Sequence[float], hold: Optional[Dict[int, float]] = None,
           hold_tol_mvar: float = 0.05, v_init: Optional[np.ndarray] = None,
           q_init: Optional[Dict[int, float]] = None, total: Optional[float] = None,
-          v_target: Optional[Dict[int, float]] = None):
+          v_target: Optional[Dict[int, float]] = None,
+          free_taps: Optional[Dict[int, Tuple[float, float, float]]] = None, common_taps: bool = False):
     """Pyomo model: minimise sum_j cost_j * Q_hv,j (Mvar, import positive) of
     the interface transformers ``trafos`` with the interfaces in ``hold``
     (position -> Mvar) held, subject to the AC power flow, IBG envelopes,
     the band on ``v_buses``, line and winding current limits.  Initial point:
-    ``v_init`` (complex, ppc order) and ``q_init`` (Mvar), default the base."""
+    ``v_init`` (complex, ppc order) and ``q_init`` (Mvar), default the base.
+
+    ``free_taps`` (K3-SWP2-T, maximum deliverable shape): {position j: (s_lo,
+    s_hi, s_init)} makes the tap offset s_j of coupler j (steps from the
+    position the grid was built at) a continuous variable; its inverse ratio
+    factor w_j = (1 + n0 d) / (1 + (n0 + s_j) d) scales the hv-branch entries
+    (``tap_scale``).  ``common_taps``: one offset for all free couplers."""
     m = pyo.ConcreteModel()
     B = list(range(g.nb))
     m.e = pyo.Var(B, bounds=(-1.6, 1.6))
@@ -261,17 +298,55 @@ def build(net, g: Grid, *, ibg_bounds: Dict[int, Tuple[float, float]], v_buses: 
 
     G, Bm = g.Y.real.tocsr(), g.Y.imag.tocsr()
 
+    # free coupler taps: branch row -> position j, and the Ybus entries (star bus, hv bus) scaled by w_j
+    tap_rows: Dict[int, int] = {}
+    scale_y: Dict[Tuple[int, int], int] = {}
+    w_init: Dict[int, float] = {}
+    if free_taps:
+        J = sorted(free_taps)
+        m.s = pyo.Var(J)
+        m.w = pyo.Var(J, bounds=(0.5, 2.0))
+        m.w_def = pyo.ConstraintList()
+        for j in J:
+            t = trafos[j]
+            r, end = trafo3w_terminals(net, g, t)["hv"]
+            if end != "f" or int(g.f_bus[r]) not in g.ref:
+                raise NotImplementedError(f"free tap of trafo3w {t}: the hv terminal must be the from end at a "
+                                          "boundary source")
+            s_lo, s_hi, s0 = free_taps[j]
+            n0 = float(net.trafo3w.at[t, "tap_pos"]) - float(net.trafo3w.at[t, "tap_neutral"])
+            d = float(net.trafo3w.at[t, "tap_step_percent"]) / 100.0
+            a = 1.0 + n0 * d
+            m.s[j].setlb(float(s_lo))
+            m.s[j].setub(float(s_hi))
+            m.s[j].value = float(s0)
+            w_init[j] = a / (a + d * float(s0))
+            m.w[j].value = w_init[j]
+            m.w_def.add(m.w[j] * (a + d * m.s[j]) == a)
+            tap_rows[r] = j
+            scale_y[(int(g.t_bus[r]), int(g.f_bus[r]))] = j
+        if common_taps:
+            for j in J[1:]:
+                m.w_def.add(m.s[j] == m.s[J[0]])
+
+    def _gy(M, k, b):
+        """Admittance entry k of row b, scaled by w_j where a free tap acts on it."""
+        if not scale_y:
+            return M.data[k]
+        j = scale_y.get((b, int(M.indices[k])))
+        return M.data[k] if j is None else M.data[k] * m.w[j]
+
     def p_calc(b):
         lo, hi = G.indptr[b], G.indptr[b + 1]
-        return sum(G.data[k] * (m.e[b] * m.e[G.indices[k]] + m.f[b] * m.f[G.indices[k]])
+        return sum(_gy(G, k, b) * (m.e[b] * m.e[G.indices[k]] + m.f[b] * m.f[G.indices[k]])
                    for k in range(lo, hi)) + \
-            sum(Bm.data[k] * (m.f[b] * m.e[Bm.indices[k]] - m.e[b] * m.f[Bm.indices[k]])
+            sum(_gy(Bm, k, b) * (m.f[b] * m.e[Bm.indices[k]] - m.e[b] * m.f[Bm.indices[k]])
                 for k in range(Bm.indptr[b], Bm.indptr[b + 1]))
 
     def q_calc(b):
-        return sum(G.data[k] * (m.f[b] * m.e[G.indices[k]] - m.e[b] * m.f[G.indices[k]])
+        return sum(_gy(G, k, b) * (m.f[b] * m.e[G.indices[k]] - m.e[b] * m.f[G.indices[k]])
                    for k in range(G.indptr[b], G.indptr[b + 1])) - \
-            sum(Bm.data[k] * (m.e[b] * m.e[Bm.indices[k]] + m.f[b] * m.f[Bm.indices[k]])
+            sum(_gy(Bm, k, b) * (m.e[b] * m.e[Bm.indices[k]] + m.f[b] * m.f[Bm.indices[k]])
                 for k in range(Bm.indptr[b], Bm.indptr[b + 1]))
 
     def p_inj(b):
@@ -296,8 +371,14 @@ def build(net, g: Grid, *, ibg_bounds: Dict[int, Tuple[float, float]], v_buses: 
 
     def current(r, end):
         Ym = (g.Yf if end == "f" else g.Yt)[r, :].tocoo()
-        ir = sum(float(y.real) * m.e[c] - float(y.imag) * m.f[c] for c, y in zip(Ym.col, Ym.data))
-        ii = sum(float(y.real) * m.f[c] + float(y.imag) * m.e[c] for c, y in zip(Ym.col, Ym.data))
+        if r not in tap_rows:
+            ir = sum(float(y.real) * m.e[c] - float(y.imag) * m.f[c] for c, y in zip(Ym.col, Ym.data))
+            ii = sum(float(y.real) * m.f[c] + float(y.imag) * m.e[c] for c, y in zip(Ym.col, Ym.data))
+            return ir, ii
+        wj = m.w[tap_rows[r]]
+        sc = {int(c): tap_scale(g, r, end, int(c), wj) for c in Ym.col}
+        ir = sum(sc[int(c)] * (float(y.real) * m.e[c] - float(y.imag) * m.f[c]) for c, y in zip(Ym.col, Ym.data))
+        ii = sum(sc[int(c)] * (float(y.real) * m.f[c] + float(y.imag) * m.e[c]) for c, y in zip(Ym.col, Ym.data))
         return ir, ii
 
     lim = line_limits(net, g, lines) + winding_limits(net, g, trafos)
@@ -312,7 +393,7 @@ def build(net, g: Grid, *, ibg_bounds: Dict[int, Tuple[float, float]], v_buses: 
         b = g.f_bus[r] if end == "f" else g.t_bus[r]
         ir, ii = current(r, end)
         m.qif_def.add(m.qif[j] == m.f[b] * ir - m.e[b] * ii)
-        _, s0 = _flows(g, v_start, r, end)
+        _, s0 = _flows(g, v_start, r, end, w_init.get(tap_rows.get(r)) if r in tap_rows else None)
         m.qif[j].value = float(s0.imag)
     m.hold = pyo.ConstraintList()
     for j, qv in (hold or {}).items():
@@ -380,3 +461,10 @@ def solution(m, g: Grid) -> Tuple[np.ndarray, Dict[int, float]]:
     V = np.array([complex(pyo.value(m.e[b]), pyo.value(m.f[b])) for b in range(g.nb)])
     q = {int(s): float(pyo.value(m.q[s])) * S_BASE for s in m.q}
     return V, q
+
+
+def taps_solution(m) -> Dict[int, Tuple[float, float]]:
+    """Free taps of a solved model: {position j: (offset s_j in steps, w_j)}; {} without free taps."""
+    if not hasattr(m, "s"):
+        return {}
+    return {int(j): (float(pyo.value(m.s[j])), float(pyo.value(m.w[j]))) for j in m.s}

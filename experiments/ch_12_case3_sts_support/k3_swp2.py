@@ -51,6 +51,8 @@ REGION_SET = ("ref", "Z0.5", "Z2", "X0.5", "X2", "Q0.5", "Q2", "split_bal", "spl
               "split_conc_T3", "dist_near", "dist_far", "T23_S", "T1234_U", "T23_U", "T1234_S")
 #: variants whose 3-D capability body is computed (W6; author 2026-11-13: reference and five)
 BODY_SET = ("ref", "Z0.5", "Z2", "split_conc", "dist_near", "dist_far")
+#: variants whose 3-D body is computed at common tap offsets (K3-SWP2-T, author 2026-11-16)
+TBODY_SET = ("ref", "Z0.5")
 #: chunks of directions per variant and window (problem body), so that all workers are used
 BODY_CHUNKS = 4
 FEEDS = ["fig:case_sts:map", "tab:case_sts:sweep"]
@@ -551,7 +553,7 @@ def write_table_body(out: Path) -> Path:
                              cx=r["d"][0], cy=r["d"][1], cz=r["d"][2], dq1=dq[0], dq2=dq[1], dq3=dq[2],
                              n_accepted=r["n_accepted"], binding_class=_bind_class(r["binding"]),
                              binding=";".join(r["binding"] or []), reason=r["reason"]))
-    rows.sort(key=lambda r: (r["variant"], r["window"], r["block"], r["taps"], r["i"]))
+    rows.sort(key=lambda r: (r["variant"], r["window"], r["block"], r["taps"], r.get("tap_offset") or 0, r["i"]))
     return _write(out / "swp2_body.csv", rows)
 
 
@@ -576,17 +578,19 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                          "frontier: E1-E3 and d_V at 25-100 %% of each extreme; region: 2-D capability "
                          "regions of every transformer pair")
     ap.add_argument("--set", default="main",
-                    choices=("main", "new", "grid", "region", "body", "relay", "bregion", "rob"),
+                    choices=("main", "new", "grid", "region", "body", "relay", "bregion", "rob", "tbody"),
                     help="variant set: main (registry), new (added 2026-11-13), grid (impedance x Q "
                          "range), region (subset for the 2-D regions), relay / bregion (K3-SWP2-B), rob "
-                         "(K3-ROB declaration check: line and coupler outages)")
+                         "(K3-ROB declaration check: line and coupler outages), tbody (K3-SWP2-T: body at "
+                         "tap offsets)")
     ap.add_argument("--blocks", default="main",
                     help="boundary blocks: main (8 blocks, taps held), relay (7 non-zero blocks, coupler "
                          "relays re-settle), tapoff (c-0.02, c+0.00, c+0.02 held), zero (c+0.00 held), "
                          "or <block>:<taps>,... (with --dev-out only)")
     ap.add_argument("--tap-offsets", default=None,
                     help="K3-SWP2-T: common offset of all coupler tap positions in steps, applied after "
-                         "the boundary shift; common3 = -3..+3, common6 = -6..+6 or a comma list (problem cap, taps held). "
+                         "the boundary shift; common3 = -3..+3, common6 = -6..+6 or a comma list (problem cap "
+                         "or body, taps held). "
                          "Default: no offset axis")
     a = ap.parse_args(argv)
     if a.table is not None:
@@ -600,7 +604,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     windows = [w.strip() for w in a.windows.split(",") if w.strip()]
     sets_ = dict(main=list(v2.VARIANTS), new=list(v2.NEW_2026_11_13), grid=list(v2.GRID),
                  region=list(REGION_SET), body=list(BODY_SET), relay=list(RELAY_SET),
-                 bregion=list(BREGION_SET), rob=list(ROB_SET))
+                 bregion=list(BREGION_SET), rob=list(ROB_SET), tbody=list(TBODY_SET))
     variants = [v.strip() for v in a.variants.split(",") if v.strip()] or sets_[a.set]
     unknown = sorted(set(variants) - set(v2.ALL))
     if unknown:
@@ -617,8 +621,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     except ValueError as exc:
         ap.error(str(exc))
     tapoff = offsets != [None]
-    if tapoff and (a.problem != "cap" or any(t != "held" for _, t in blocks)):
-        ap.error("--tap-offsets only with --problem cap and taps held")
+    if tapoff and (a.problem not in ("cap", "body") or any(t != "held" for _, t in blocks)):
+        ap.error("--tap-offsets only with --problem cap or body and taps held")
 
     def _go(out: Path) -> Dict[str, int]:
         (out / "ops.json").write_text(json.dumps({w: ops[w] for w in windows}, indent=1, default=str),
@@ -686,7 +690,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                             "problems, every start, accepted optimum, binding limits, acceptance power "
                             "flow, boundary block and zero-request state"
                             + ("; tap offset, pre-tap and offset base flows" if tapoff else ""))
-        if tapoff:
+        if tapoff and a.problem == "cap":
             run.describe_output("swp2_tapoff.csv", "C_tap per variant, window, block and problem: extreme "
                                 "over the tap offsets (all s, admissible s), s*, ratios to held and c+0.00")
             run.describe_output("swp2_window.csv", "E1 window per variant, window and block: width against s, "

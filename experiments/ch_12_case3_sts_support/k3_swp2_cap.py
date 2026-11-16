@@ -734,36 +734,26 @@ def tap_start(net, sets: Sets, g: orc.Grid, name: str, offsets: Dict[int, float]
             {s: float(net.res_sgen.at[s, "q_mvar"]) for s in sets.ibg}, dict(offsets))
 
 
-def tap_ranges(net, sets: Sets) -> Dict[int, tuple]:
-    """Offset range (steps) of every coupler: its full tap range from the present position."""
-    return {j: (float(net.trafo3w.at[t, "tap_min"]) - float(net.trafo3w.at[t, "tap_pos"]),
-                float(net.trafo3w.at[t, "tap_max"]) - float(net.trafo3w.at[t, "tap_pos"]))
-            for j, t in enumerate(sets.trafos)}
+def tap_ranges(net, sets: Sets, span: Optional[int] = None) -> Dict[int, tuple]:
+    """Offset range (steps) of every coupler: its full tap range from the present
+    position, limited to +/- ``span`` steps if given (the tap travel allowed)."""
+    out = {}
+    for j, t in enumerate(sets.trafos):
+        lo = float(net.trafo3w.at[t, "tap_min"]) - float(net.trafo3w.at[t, "tap_pos"])
+        hi = float(net.trafo3w.at[t, "tap_max"]) - float(net.trafo3w.at[t, "tap_pos"])
+        if span is not None:
+            lo, hi = max(lo, -float(span)), min(hi, float(span))
+        out[j] = (lo, hi)
+    return out
 
 
-def maxbody(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
-            ref_trafos: Optional[Sequence[int]] = None, n_dir: int = BODY_DIRECTIONS,
-            chunk: int = 0, n_chunks: int = 1, mode: str = "individual") -> Dict[str, Any]:
-    """Maximum deliverable shape: the 3-D body of ``body`` with the coupler
-    taps as continuous decision variables over their full range (``mode``
-    individual: one offset per coupler; common: one offset for all), measured
-    against the base flows at the captured taps.  Per direction: the support
-    point with continuous taps (upper envelope) and, re-solved with the IBGs
-    only at every floor/ceil combination of those taps, the best support point
-    with whole tap steps (``dq_int``, a lower bound of the integer optimum).
-    Chunk 0 also solves E1 +/- and E2 j +/- (others held at the pre-tap
-    flows) the same way (``axes``): the individual capability with taps.
-    The union over tap positions is not available at one operating point:
-    each direction has its own taps."""
-    if mode not in ("individual", "common"):
-        raise ValueError(f"maxbody mode {mode!r}")
-    net, sets, repro, env, g, chk, positions, sp = _setup(snapshot, label, ref_trafos)
+def _free_tap_solver(net, sets: Sets, env, g, sp, rng: Dict[int, tuple], common: bool):
+    """Per-direction solver of the maximum deliverable shape: the continuous-tap
+    optimum along ``cost`` (others in ``hold_d`` held) and the best whole-step
+    one over the floor/ceil tap combinations.  Shared by maxbody and maxregion."""
     n_t = len(sets.trafos)
-    own = [positions.index(k) for k in range(3)]
-    hold_body = {k: float(sets.q_base[k]) for k in range(n_t) if k not in own}
-    rng = tap_ranges(net, sets)
-    common = mode == "common"
-    fixed_starts = [s for s in (tap_start(net, sets, g, f"tap{o:+d}", {j: float(o) for j in range(n_t)})
+    fixed_starts = [s for s in (tap_start(net, sets, g, f"tap{o:+d}",
+                                          {j: float(np.clip(o, *rng[j])) for j in range(n_t)})
                                 for o in TAP_START_OFFSETS) if s is not None]
     cache: Dict[tuple, Any] = {}
 
@@ -822,6 +812,34 @@ def maxbody(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
             out.update(taps_int=None, dq_all_int=None, reason_int="no floor/ceil tap combination accepted")
         return out
 
+    return one
+
+
+def maxbody(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
+            ref_trafos: Optional[Sequence[int]] = None, n_dir: int = BODY_DIRECTIONS,
+            chunk: int = 0, n_chunks: int = 1, mode: str = "individual",
+            span: Optional[int] = None) -> Dict[str, Any]:
+    """Maximum deliverable shape: the 3-D body of ``body`` with the coupler
+    taps as continuous decision variables over their full range (``mode``
+    individual: one offset per coupler; common: one offset for all), measured
+    against the base flows at the captured taps.  Per direction: the support
+    point with continuous taps (upper envelope) and, re-solved with the IBGs
+    only at every floor/ceil combination of those taps, the best support point
+    with whole tap steps (``dq_int``, a lower bound of the integer optimum).
+    Chunk 0 also solves E1 +/- and E2 j +/- (others held at the pre-tap
+    flows) the same way (``axes``): the individual capability with taps.
+    The union over tap positions is not available at one operating point:
+    each direction has its own taps."""
+    if mode not in ("individual", "common"):
+        raise ValueError(f"maxbody mode {mode!r}")
+    net, sets, repro, env, g, chk, positions, sp = _setup(snapshot, label, ref_trafos)
+    n_t = len(sets.trafos)
+    own = [positions.index(k) for k in range(3)]
+    hold_body = {k: float(sets.q_base[k]) for k in range(n_t) if k not in own}
+    rng = tap_ranges(net, sets, span)
+    common = mode == "common"
+    one = _free_tap_solver(net, sets, env, g, sp, rng, common)
+
     D = body_directions(n_dir)
     rows = []
     for i in range(chunk, n_dir, n_chunks):
@@ -855,8 +873,45 @@ def maxbody(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
               f"{sum(1 for x in rows if x['dq'] is not None)}/{len(rows)} directions", flush=True)
     return dict(label=label, repro_mvar=repro, model_check=chk, q_base=sets.q_base.tolist(),
                 positions=positions, boundary=sets.boundary, n_dir=n_dir, chunk=chunk,
-                n_chunks=n_chunks, mode=mode, tap_ranges={int(j): list(v) for j, v in rng.items()},
+                n_chunks=n_chunks, mode=mode, span=span, tap_ranges={int(j): list(v) for j, v in rng.items()},
                 rows=rows, axes=axes)
+
+
+def maxregion(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
+              ref_trafos: Optional[Sequence[int]] = None, n_angles: int = REGION_ANGLES,
+              chunk: int = 0, n_chunks: int = 1, mode: str = "individual",
+              span: Optional[int] = None) -> Dict[str, Any]:
+    """2-D slices of the maximum deliverable shape (``region`` with free taps):
+    for every pair of transformers (a, b), the others held at the pre-tap
+    flows, the extreme change (dQ_a, dQ_b) in ``n_angles`` directions with the
+    coupler taps as continuous variables (and the best whole-step point).
+    Pair p of the pairs is computed when p % n_chunks == chunk."""
+    net, sets, repro, env, g, chk, positions, sp = _setup(snapshot, label, ref_trafos)
+    n_t = len(sets.trafos)
+    rng = tap_ranges(net, sets, span)
+    one = _free_tap_solver(net, sets, env, g, sp, rng, mode == "common")
+    pairs = [(a, b) for a in range(n_t) for b in range(a + 1, n_t)]
+    rows = []
+    for p, (a, b) in enumerate(pairs):
+        if p % n_chunks != chunk:
+            continue
+        hold = {k: float(sets.q_base[k]) for k in range(n_t) if k not in (a, b)}
+        for i in range(n_angles):
+            th = 2.0 * np.pi * i / n_angles
+            cost = [0.0] * n_t
+            cost[a], cost[b] = -float(np.cos(th)), -float(np.sin(th))
+            o = one(cost, hold)
+            dq, dqi = o["dq_all"], o.get("dq_all_int")
+            rows.append(dict(a=a, b=b, ta=positions[a] + 1, tb=positions[b] + 1, angle_deg=360.0 * i / n_angles,
+                             dqa=None if dq is None else float(dq[a]), dqb=None if dq is None else float(dq[b]),
+                             dqa_int=None if dqi is None else float(dqi[a]),
+                             dqb_int=None if dqi is None else float(dqi[b]), **o))
+        if verbose:
+            print(f"  [{label}] maxregion T{positions[a] + 1}-T{positions[b] + 1}: "
+                  f"{sum(1 for x in rows[-n_angles:] if x['dqa'] is not None)}/{n_angles} directions", flush=True)
+    return dict(label=label, repro_mvar=repro, model_check=chk, q_base=sets.q_base.tolist(), positions=positions,
+                boundary=sets.boundary, mode=mode, span=span, chunk=chunk, n_chunks=n_chunks,
+                tap_ranges={int(j): list(v) for j, v in rng.items()}, rows=rows)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:

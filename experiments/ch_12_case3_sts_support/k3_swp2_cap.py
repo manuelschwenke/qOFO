@@ -117,7 +117,10 @@ def layer_a_net(snapshot: Dict[str, Any], band: Optional[tuple] = None,
     ``TapOffsetClipped`` (the task records it and solves nothing)."""
     from experiments.ch_12_case3_sts_support.sts_boundary import isolate
     hv = snapshot["hv"]
-    net = isolate(snapshot)
+    bmodel = snapshot.get("boundary_model", "ideal")
+    if bmodel not in ("ideal", "ts"):
+        raise ValueError(f"boundary_model {bmodel!r}: 'ideal' or 'ts'")
+    net = isolate(snapshot) if bmodel == "ideal" else ts_model_net(snapshot)
     trafos = [int(t) for t in hv.coupling_trafo_indices]
     # a coupler added by a variant has no snapshot result (NaN, left out of repro)
     q_snap = net.res_trafo3w["q_hv_mvar"].reindex(trafos).astype(float).to_numpy()
@@ -127,18 +130,22 @@ def layer_a_net(snapshot: Dict[str, Any], band: Optional[tuple] = None,
             net.sgen.at[s, "q_mvar"] = float(net.res_sgen.at[s, "q_mvar"])
     prim = [int(net.trafo3w.at[t, "hv_bus"]) for t in trafos]
     ext = []
-    for b in prim:
+    for b in (prim if bmodel == "ideal" else []):
         e = [int(i) for i in net.ext_grid.index if int(net.ext_grid.at[i, "bus"]) == b]
         if len(e) != 1:
             raise ValueError(f"primary bus {b}: {len(e)} ext_grids")
         ext.append(e[0])
     shift = snapshot.get("boundary_shift_pu")
+    if bmodel == "ts":
+        if shift is not None and any(abs(float(v)) > 0.0 for v in shift.values()):
+            raise ValueError("boundary_model 'ts': the boundary is the transmission system itself, no shift")
+        shift = None
     taps = snapshot.get("boundary_taps", "held")
     if taps not in ("held", "relay"):
         raise ValueError(f"boundary_taps {taps!r}: 'held' or 'relay'")
     if taps == "relay" and shift is None:
         raise ValueError("boundary_taps 'relay' needs a boundary_shift_pu")
-    bnd: Dict[str, Any] = dict(taps=taps, shift_pu=None)
+    bnd: Dict[str, Any] = dict(taps=taps, shift_pu=None, boundary_model=bmodel)
     repro0 = None
     if shift is not None:
         pp.runpp(net, calculate_voltage_angles=True)             # zero shift: isolation check
@@ -190,6 +197,26 @@ def layer_a_net(snapshot: Dict[str, Any], band: Optional[tuple] = None,
         return net, sets, repro0
     d = np.abs(sets.q_base - q_snap)
     return net, sets, (float(np.nanmax(d)) if np.isfinite(d).any() else float("nan"))
+
+
+def ts_model_net(snapshot: Dict[str, Any]):
+    """The captured FULL benchmark net as the Layer A model with the
+    transmission system included (K3-SWP2-T stiff-boundary check, 2026-11-16):
+    every in-service TS machine becomes an ideal source at its captured |V|
+    and angle (AVR-held voltage; its Q limit is not modelled), so the 345 kV
+    network between the coupler primaries and the machines, its loads and the
+    other STSs (IBGs at their captured outputs) respond to the request.  The
+    base power flow reproduces the captured state.  Variants whose OP is an
+    isolated net (edits by ``swp2_variants``) are refused."""
+    if snapshot.get("isolated"):
+        raise ValueError("boundary_model 'ts' needs the full captured net (a variant without isolation)")
+    net = copy.deepcopy(snapshot["net"])
+    for gi in net.gen.index[net.gen.in_service.astype(bool)]:
+        b = int(net.gen.at[gi, "bus"])
+        pp.create_ext_grid(net, bus=b, vm_pu=float(net.res_bus.at[b, "vm_pu"]),
+                           va_degree=float(net.res_bus.at[b, "va_degree"]), name=f"ts_machine_{int(gi)}")
+        net.gen.at[gi, "in_service"] = False
+    return net
 
 
 class TapOffsetClipped(ValueError):
@@ -304,21 +331,32 @@ def binding(st: Dict[str, Any], sets: Sets, env: Dict[int, tuple]) -> List[str]:
 
 
 def accept(net, sets: Sets, q_ibg: Dict[int, float], q_opf: Sequence[float],
-           taps: Optional[Dict[int, tuple]] = None) -> Dict[str, Any]:
+           taps: Optional[Dict[int, tuple]] = None, v_init=None) -> Dict[str, Any]:
     """Independent pandapower power flow with the IBG outputs fixed at
     ``q_ibg`` (and the coupler taps moved by the free offsets ``taps``,
     {position j: (s_j, w_j)}, fractional positions allowed); the admissibility
-    rule of metrics_sts and the reproduction of the interface flows ``q_opf``."""
+    rule of metrics_sts and the reproduction of the interface flows ``q_opf``.
+    ``v_init``: if given and the power flow does not converge within
+    pandapower's default iterations (large tap offsets in the TS model,
+    2026-11-17), it is retried once with 50 iterations; the checks are the
+    same (``pf_retried``)."""
     n = copy.deepcopy(net)
     for s, q in q_ibg.items():
         n.sgen.at[s, "q_mvar"] = float(q)
     for j, (sj, _) in (taps or {}).items():
         t = sets.trafos[j]
         n.trafo3w.at[t, "tap_pos"] = float(n.trafo3w.at[t, "tap_pos"]) + float(sj)
+    retried = False
     try:
         pp.runpp(n, calculate_voltage_angles=True)
     except Exception as exc:  # noqa: BLE001 -- recorded, the point is rejected
-        return dict(ok=False, reason=f"pf: {type(exc).__name__}")
+        if v_init is None:
+            return dict(ok=False, reason=f"pf: {type(exc).__name__}")
+        try:                                             # more Newton iterations (dev check 2026-11-17:
+            pp.runpp(n, calculate_voltage_angles=True, max_iteration=50)   # 30 suffice where 10 fail)
+            retried = True
+        except Exception as exc2:  # noqa: BLE001
+            return dict(ok=False, reason=f"pf: {type(exc).__name__}; retry with 50 iterations: {type(exc2).__name__}")
     lo, hi = sets.band
     vm = n.res_bus.loc[sets.v_buses, "vm_pu"].to_numpy()
     margin = float(np.min(np.minimum(vm - lo, hi - vm)))
@@ -330,7 +368,7 @@ def accept(net, sets: Sets, q_ibg: Dict[int, float], q_opf: Sequence[float],
               ("winding", wind > LOADING_LIMIT_PCT + LOAD_TOL_PCT), ("repro", repro > REPRO_TOL_MVAR))
     return dict(ok=not any(c for _, c in checks), reason=";".join(r for r, c in checks if c),
                 v_margin_min=margin, line_loading_max=line, winding_loading_max=wind,
-                repro_mvar=repro, q_iface=q_if)
+                repro_mvar=repro, q_iface=q_if, **({"pf_retried": True} if retried else {}))
 
 
 STARTS = ("base", "qmax", "qmin", "qzero", "rand1", "rand2")
@@ -404,7 +442,7 @@ def solve(net, sets: Sets, env: Dict[int, tuple], cost: Sequence[float],
             V, q = orc.solution(m, g)
             taps = orc.taps_solution(m) or None
             st = state_from_v(net, g, sets, V, q, taps)
-            acc = accept(net, sets, q, st["q_iface"], taps)
+            acc = accept(net, sets, q, st["q_iface"], taps, v_init=(g, V))
             rec.update(obj=info["obj"], q_iface=st["q_iface"], accepted=acc["ok"], reason=acc["reason"])
             if taps:
                 rec["taps"] = {int(j): s for j, (s, _) in taps.items()}
@@ -477,7 +515,8 @@ def capability(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
                    dq=(np.asarray(r["q_iface"]) - sets.q_base).tolist() if r.get("converged") else None,
                    accept=r.get("accept"), q_ibg=r.get("q_ibg"), wall_s=r["wall_s"], starts=starts_rec,
                    vm_ext_dev=(float(np.max(np.abs(np.asarray(r["vm_ext"]) - np.asarray(
-                       [float(net.ext_grid.at[e, "vm_pu"]) for e in sets.ext])))) if r.get("converged") else None))
+                       [float(net.ext_grid.at[e, "vm_pu"]) for e in sets.ext])))) if r.get("converged") and sets.ext
+                               else None))
         rows.append(row)
         if verbose:
             v = "  n/a  " if value is None else f"{value:8.1f}"

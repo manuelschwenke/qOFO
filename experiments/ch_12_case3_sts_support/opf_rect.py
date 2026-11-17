@@ -301,6 +301,9 @@ def build(net, g: Grid, *, ibg_bounds: Dict[int, Tuple[float, float]], v_buses: 
     # free coupler taps: branch row -> position j, and the Ybus entries (star bus, hv bus) scaled by w_j
     tap_rows: Dict[int, int] = {}
     scale_y: Dict[Tuple[int, int], int] = {}
+    # hv bus that is not a reference (TS included, K3-SWP2-T full model): its own diagonal entry holds
+    # Yff0 of the coupler branch next to the other branches, so Yff0 (w^2 - 1) is added as a correction
+    self_corr: Dict[int, List[Tuple[int, float, float]]] = {}
     w_init: Dict[int, float] = {}
     if free_taps:
         J = sorted(free_taps)
@@ -310,9 +313,13 @@ def build(net, g: Grid, *, ibg_bounds: Dict[int, Tuple[float, float]], v_buses: 
         for j in J:
             t = trafos[j]
             r, end = trafo3w_terminals(net, g, t)["hv"]
-            if end != "f" or int(g.f_bus[r]) not in g.ref:
-                raise NotImplementedError(f"free tap of trafo3w {t}: the hv terminal must be the from end at a "
-                                          "boundary source")
+            if end != "f":
+                raise NotImplementedError(f"free tap of trafo3w {t}: the hv terminal must be the from end")
+            fb, tb = int(g.f_bus[r]), int(g.t_bus[r])
+            if fb not in g.ref:
+                yff0 = complex(g.Yf[r, fb])
+                self_corr.setdefault(fb, []).append((j, yff0.real, yff0.imag))
+                scale_y[(fb, tb)] = j
             s_lo, s_hi, s0 = free_taps[j]
             n0 = float(net.trafo3w.at[t, "tap_pos"]) - float(net.trafo3w.at[t, "tap_neutral"])
             d = float(net.trafo3w.at[t, "tap_step_percent"]) / 100.0
@@ -338,16 +345,22 @@ def build(net, g: Grid, *, ibg_bounds: Dict[int, Tuple[float, float]], v_buses: 
 
     def p_calc(b):
         lo, hi = G.indptr[b], G.indptr[b + 1]
-        return sum(_gy(G, k, b) * (m.e[b] * m.e[G.indices[k]] + m.f[b] * m.f[G.indices[k]])
+        expr = sum(_gy(G, k, b) * (m.e[b] * m.e[G.indices[k]] + m.f[b] * m.f[G.indices[k]])
                    for k in range(lo, hi)) + \
             sum(_gy(Bm, k, b) * (m.f[b] * m.e[Bm.indices[k]] - m.e[b] * m.f[Bm.indices[k]])
                 for k in range(Bm.indptr[b], Bm.indptr[b + 1]))
+        if b in self_corr:
+            expr = expr + sum(gff * (m.w[j] ** 2 - 1.0) for j, gff, _ in self_corr[b]) * v2(b)
+        return expr
 
     def q_calc(b):
-        return sum(_gy(G, k, b) * (m.f[b] * m.e[G.indices[k]] - m.e[b] * m.f[G.indices[k]])
+        expr = sum(_gy(G, k, b) * (m.f[b] * m.e[G.indices[k]] - m.e[b] * m.f[G.indices[k]])
                    for k in range(G.indptr[b], G.indptr[b + 1])) - \
             sum(_gy(Bm, k, b) * (m.e[b] * m.e[Bm.indices[k]] + m.f[b] * m.f[Bm.indices[k]])
                 for k in range(Bm.indptr[b], Bm.indptr[b + 1]))
+        if b in self_corr:
+            expr = expr - sum(bff * (m.w[j] ** 2 - 1.0) for j, _, bff in self_corr[b]) * v2(b)
+        return expr
 
     def p_inj(b):
         out = g.sgen_fixed.get(b, 0j).real + sum(p for _, p in ibg_at.get(b, []))

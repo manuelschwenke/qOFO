@@ -57,6 +57,8 @@ TBODY_SET = ("ref", "Z0.5")
 MAXBODY_SET = ("ref", "split_conc_T1", "Z0.5")
 #: the other variants of the fixed-tap body (run 0019), for the maximum deliverable shape
 MAXBODY2_SET = ("Z2", "split_conc", "dist_near", "dist_far")
+#: variants whose OP is the captured full net (no swp2 edits): the only ones for --boundary ts
+TS_SET = ("ref",)
 #: chunks of directions per variant for the maxbody problems (about 2.5 x the cost of body)
 MAXBODY_CHUNKS = 8
 MAXBODY_PROBLEMS = {"maxbody": "individual", "maxbody_common": "common"}
@@ -64,6 +66,8 @@ MAXBODY_PROBLEMS = {"maxbody": "individual", "maxbody_common": "common"}
 MAXREGION_CHUNKS = 3
 #: tap span of the maxbody / maxregion problems (steps from the captured position; None = full range)
 TAP_SPAN: Optional[int] = None
+#: Layer A boundary model: ideal sources at the coupler primaries, or the TS included (k3_swp2_cap.ts_model_net)
+BOUNDARY = "ideal"
 #: chunks of directions per variant and window (problem body), so that all workers are used
 BODY_CHUNKS = 4
 FEEDS = ["fig:case_sts:map", "tab:case_sts:sweep"]
@@ -169,7 +173,7 @@ def _snapshot(path: str):
 
 def _task(variant: str, window: str, block: str, taps: str, path: str, zones: Dict[int, int], out: str,
           problem: str = "cap", chunk: Optional[int] = None, s: Optional[int] = None,
-          span: Optional[int] = None) -> Dict[str, Any]:
+          span: Optional[int] = None, boundary: str = "ideal") -> Dict[str, Any]:
     import warnings
     warnings.filterwarnings("ignore")
     from experiments.ch_12_case3_sts_support import k3_swp2_cap as ka
@@ -185,6 +189,8 @@ def _task(variant: str, window: str, block: str, taps: str, path: str, zones: Di
         var = v2.apply(snap, variant, zones)
         var["boundary_shift_pu"] = shift_map(block)
         var["boundary_taps"] = taps
+        if boundary != "ideal":
+            var["boundary_model"] = boundary
         if s is not None:
             var["tap_offset"] = s
         fn = dict(e4=ka.e4, frontier=ka.frontier, region=ka.region, body=ka.body, maxbody=ka.maxbody,
@@ -253,7 +259,7 @@ def simulate(out: Path, ops: Dict[str, Any], variants: Sequence[str], windows: S
           flush=True)
     counts: Dict[str, int] = {}
     if jobs <= 1:
-        results = (_task(v, w, b, t, ops[w]["path"], zones, str(out), problem, c, s, TAP_SPAN)
+        results = (_task(v, w, b, t, ops[w]["path"], zones, str(out), problem, c, s, TAP_SPAN, BOUNDARY)
                    for v, w, b, t, c, s in tasks)
         for r in results:
             counts[r["status"]] = counts.get(r["status"], 0) + 1
@@ -261,7 +267,7 @@ def simulate(out: Path, ops: Dict[str, Any], variants: Sequence[str], windows: S
                   f"{r['error'] or ''}", flush=True)
         return counts
     with ProcessPoolExecutor(max_workers=jobs) as ex:
-        futs = [ex.submit(_task, v, w, b, t, ops[w]["path"], zones, str(out), problem, c, s, TAP_SPAN)
+        futs = [ex.submit(_task, v, w, b, t, ops[w]["path"], zones, str(out), problem, c, s, TAP_SPAN, BOUNDARY)
                 for v, w, b, t, c, s in tasks]
         for k, fu in enumerate(as_completed(futs), 1):
             r = fu.result()
@@ -666,7 +672,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                          "frontier: E1-E3 and d_V at 25-100 %% of each extreme; region: 2-D capability "
                          "regions of every transformer pair")
     ap.add_argument("--set", default="main",
-                    choices=("main", "new", "grid", "region", "body", "relay", "bregion", "rob", "tbody", "maxbody", "maxbody2"),
+                    choices=("main", "new", "grid", "region", "body", "relay", "bregion", "rob", "tbody", "maxbody", "maxbody2", "ts"),
                     help="variant set: main (registry), new (added 2026-11-13), grid (impedance x Q "
                          "range), region (subset for the 2-D regions), relay / bregion (K3-SWP2-B), rob "
                          "(K3-ROB declaration check: line and coupler outages), tbody (K3-SWP2-T: body at "
@@ -675,6 +681,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                     help="boundary blocks: main (8 blocks, taps held), relay (7 non-zero blocks, coupler "
                          "relays re-settle), tapoff (c-0.02, c+0.00, c+0.02 held), zero (c+0.00 held), "
                          "or <block>:<taps>,... (with --dev-out only)")
+    ap.add_argument("--boundary", default="ideal", choices=("ideal", "ts"),
+                    help="Layer A boundary: ideal sources at the coupler primaries (default) or the "
+                         "transmission system included, its machines as ideal sources (zero shift only)")
     ap.add_argument("--tap-span", type=int, default=None,
                     help="maxbody / maxregion: allowed tap travel from the captured position in steps "
                          "(default: the full tap range)")
@@ -696,11 +705,16 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     sets_ = dict(main=list(v2.VARIANTS), new=list(v2.NEW_2026_11_13), grid=list(v2.GRID),
                  region=list(REGION_SET), body=list(BODY_SET), relay=list(RELAY_SET),
                  bregion=list(BREGION_SET), rob=list(ROB_SET), tbody=list(TBODY_SET),
-                 maxbody=list(MAXBODY_SET), maxbody2=list(MAXBODY2_SET))
+                 maxbody=list(MAXBODY_SET), maxbody2=list(MAXBODY2_SET), ts=list(TS_SET))
     variants = [v.strip() for v in a.variants.split(",") if v.strip()] or sets_[a.set]
     unknown = sorted(set(variants) - set(v2.ALL))
     if unknown:
         ap.error(f"unknown variants {unknown}")
+    if a.boundary != "ideal":
+        if a.problem not in ("cap", "body", "maxregion", *MAXBODY_PROBLEMS) or a.blocks != "zero":
+            ap.error("--boundary ts only with --blocks zero and the cap / body / maxbody / maxregion problems")
+        global BOUNDARY
+        BOUNDARY = a.boundary
     if a.tap_span is not None:
         if a.problem not in (*MAXBODY_PROBLEMS, "maxregion"):
             ap.error("--tap-span only with the maxbody / maxregion problems")
@@ -789,6 +803,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                          "flow with IBG Q at the captured outputs, then held",
                 "zones": f"1-Mvar injection probes on the {ZONE_WINDOW} reference at zero shift",
                 **tap_param,
+                "boundary_model": ("ideal sources at the coupler primaries" if BOUNDARY == "ideal" else
+                                   "TS included: the captured full benchmark net, every in-service TS machine an "
+                                   "ideal source at its captured |V| and angle, other STSs at their captured "
+                                   "outputs (k3_swp2_cap.ts_model_net)"),
                 **({"tap_span": TAP_SPAN, "tap_span_meaning": "allowed tap travel from the captured position "
                     "(steps); None = the full tap range"} if a.problem in (*MAXBODY_PROBLEMS, "maxregion") else {}),
                 "s_base_mva": orc.S_BASE, "jobs": a.jobs, "host": socket.gethostname()},

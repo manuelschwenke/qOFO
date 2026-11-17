@@ -267,8 +267,10 @@ def _relay(net, trafos: Sequence[int], cfg) -> Dict[str, Any]:
 
 
 def base_state(net, sets: Sets) -> None:
-    """Power flow of ``net`` as it stands; the base interface flows."""
-    pp.runpp(net, calculate_voltage_angles=True)
+    """Power flow of ``net`` as it stands; the base interface flows.  A power
+    flow that needs more than the default iterations (TS model at W2) is
+    retried with 50; the ideal model always converges at the first attempt."""
+    _runpp_robust(net)
     sets.q_base = np.array([float(net.res_trafo3w.at[t, "q_hv_mvar"]) for t in sets.trafos])
     sets.p_base = np.array([float(net.res_trafo3w.at[t, "p_hv_mw"]) for t in sets.trafos])
 

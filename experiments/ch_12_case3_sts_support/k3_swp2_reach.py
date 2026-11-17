@@ -140,6 +140,105 @@ def simulate(out: Path, ops_path: str, zones: Dict[int, int], tg: Dict[str, List
     return dict(items={v: len(x) for v, x in items.items()})
 
 
+#: largest number of new admissibility checks the path search may spend per blocked target
+SEARCH_BUDGET = 300
+
+
+def _search_group(variant: str, ops_path: str, zones: Dict[int, int], hold: Optional[int],
+                  ks: List[Tuple[int, ...]], known: Dict[str, bool], out: str) -> Dict[str, Any]:
+    """Path search for targets ``ks`` whose simultaneous path is blocked: depth-first over the whole-step
+    tap lattice from the captured taps, every step moving a non-empty subset of the OLTCs by one step
+    towards the target (larger subsets first), only through admissible tap vectors (lazily checked,
+    cached, seeded with ``known``); the target itself is admissible by construction."""
+    import itertools
+    import warnings
+    warnings.filterwarnings("ignore")
+    import logging
+    logging.getLogger("pyomo").setLevel(logging.ERROR)
+    from experiments.ch_12_case3_sts_support import k3_swp2_cap as ka, opf_rect as orc
+    t0 = time.perf_counter()
+    net, sets, env, positions = _setup(variant, ops_path, zones)
+    n_t = len(sets.trafos)
+    cache: Dict[Tuple[int, ...], bool] = {tuple(int(x) for x in c.split()): v for c, v in known.items()}
+    new_rows = []
+
+    def feas(c: Tuple[int, ...]) -> bool:
+        if not any(c):
+            return True
+        if c not in cache:
+            n_i = ka.net_at_taps(net, sets, {j: float(s) for j, s in enumerate(c)})
+            ok = False
+            if n_i is not None:
+                g_i = orc.grid_from_net(n_i, sets.ibg)
+                h = None if hold is None else {hold: float(sets.q_base[hold])}
+                r = ka.solve(n_i, sets, env, [0.0] * n_t, hold=h, grid=g_i, start_points=ka.starts(n_i, sets, env, g_i))
+                ok = bool(r.get("converged"))
+            cache[c] = ok
+            new_rows.append(dict(taps=list(c), hold=hold, feasible=ok, reason="path search"))
+        return cache[c]
+
+    subsets = [s for r in range(n_t, 0, -1) for s in itertools.combinations(range(n_t), r)]
+    res = []
+    for k in ks:
+        n0 = len(new_rows)
+        start = tuple([0] * n_t)
+        stack, parent, seen, found = [start], {start: None}, {start}, False
+        while stack and len(new_rows) - n0 <= SEARCH_BUDGET:
+            c = stack.pop()
+            if c == k:
+                found = True
+                break
+            nxt = []
+            for sub in subsets:
+                n = tuple(c[j] + ((k[j] > c[j]) - (k[j] < c[j]) if j in sub else 0) for j in range(n_t))
+                if n == c or n in seen:
+                    continue
+                if n != k and not feas(n):
+                    continue
+                nxt.append(n)
+            for n in reversed(nxt):                       # the largest subset is explored first
+                seen.add(n)
+                parent[n] = c
+                stack.append(n)
+        steps = None
+        if found:
+            steps, c = 0, k
+            while parent[c] is not None:
+                steps, c = steps + 1, parent[c]
+        res.append(dict(taps=list(k), hold=hold, found=found, steps=steps, new_checks=len(new_rows) - n0))
+    Path(out, "search", f"{variant}__h{hold}.json").write_text(json.dumps(dict(
+        variant=variant, hold=hold, targets=res, checks=new_rows, wall_s=time.perf_counter() - t0), indent=1,
+        default=float), "utf-8")
+    return dict(variant=variant, hold=hold, n=len(res), found=sum(r["found"] for r in res), checks=len(new_rows),
+                wall_s=time.perf_counter() - t0)
+
+
+def search(out: Path, ops_path: str, zones: Dict[int, int], tg: Dict[str, List[Dict[str, Any]]], jobs: int) -> None:
+    """Path search for every target whose simultaneous path is blocked, one task per (variant, hold)."""
+    (out / "search").mkdir(parents=True, exist_ok=True)
+    ok: Dict[Tuple[str, Optional[int]], Dict[str, bool]] = {}
+    for f in sorted((out / "checks").glob("*.json")):
+        d = json.loads(f.read_text("utf-8"))
+        for r in d["rows"]:
+            ok.setdefault((d["variant"], r["hold"]), {})[" ".join(str(x) for x in r["taps"])] = bool(r["feasible"])
+    groups: Dict[Tuple[str, Optional[int]], List[Tuple[int, ...]]] = {}
+    for v, ts in tg.items():
+        for t in ts:
+            kn = ok.get((v, t["hold"]), {})
+            if any(not kn.get(" ".join(str(x) for x in q), True) for q in path(t["taps"])):
+                groups.setdefault((v, t["hold"]), [])
+                if t["taps"] not in groups[(v, t["hold"])]:
+                    groups[(v, t["hold"])].append(t["taps"])
+    todo = [(g, ks) for g, ks in groups.items() if not (out / "search" / f"{g[0]}__h{g[1]}.json").exists()]
+    print(f"path search: {sum(len(ks) for _, ks in todo)} blocked tap targets in {len(todo)} groups", flush=True)
+    with ProcessPoolExecutor(max_workers=jobs) as ex:
+        futs = [ex.submit(_search_group, g[0], ops_path, zones, g[1], ks, ok.get(g, {}), str(out)) for g, ks in todo]
+        for fu in as_completed(futs):
+            r = fu.result()
+            print(f"  {r['variant']} hold {r['hold']}: path found for {r['found']}/{r['n']} targets, "
+                  f"{r['checks']} new checks, {r['wall_s']:.0f} s", flush=True)
+
+
 def table(out: Path, tg: Dict[str, List[Dict[str, Any]]]) -> None:
     """Per target: whether every intermediate tap vector of its path is admissible (reach_targets.csv);
     per check (reach_checks.csv); a summary (reach_summary.json)."""
@@ -152,6 +251,14 @@ def table(out: Path, tg: Dict[str, List[Dict[str, Any]]]) -> None:
             rows_c.append(dict(variant=d["variant"], taps=" ".join(f"{x:+d}" for x in r["taps"]), hold=r["hold"],
                                feasible=r["feasible"], v_margin=r.get("v_margin"), winding_max=r.get("winding_max"),
                                reason=r["reason"]))
+    found: Dict[Tuple[str, Tuple[int, ...], Optional[int]], Dict[str, Any]] = {}
+    for f in sorted((out / "search").glob("*.json")) if (out / "search").exists() else []:
+        d = json.loads(f.read_text("utf-8"))
+        for r in d["targets"]:
+            found[(d["variant"], tuple(r["taps"]), r["hold"])] = r
+        for r in d["checks"]:
+            rows_c.append(dict(variant=d["variant"], taps=" ".join(f"{x:+d}" for x in r["taps"]), hold=r["hold"],
+                               feasible=r["feasible"], v_margin=None, winding_max=None, reason=r["reason"]))
     rows_t, summ = [], {}
     for v, ts in tg.items():
         for t in ts:
@@ -159,13 +266,19 @@ def table(out: Path, tg: Dict[str, List[Dict[str, Any]]]) -> None:
             miss = [q for q in p if (v, q, t["hold"]) not in ok]
             bad = [q for q in p if (v, q, t["hold"]) in ok and not ok[(v, q, t["hold"])]["feasible"]]
             reach = None if miss else not bad
+            how, steps = ("simultaneous" if reach else ""), max((abs(x) for x in t["taps"]), default=0)
+            if reach is False:
+                sr = found.get((v, tuple(t["taps"]), t["hold"]))
+                if sr is not None and sr["found"]:
+                    reach, how, steps = True, "search", sr["steps"]
             rows_t.append(dict(variant=v, kind=t["kind"], source=t["source"], i=t["i"], pair=t["pair"],
                                angle_deg=t["angle"], taps=" ".join(f"{x:+d}" for x in t["taps"]),
-                               hold=t["hold"], n_steps=max((abs(x) for x in t["taps"]), default=0),
-                               reachable=reach, first_blocked=(" ".join(f"{x:+d}" for x in bad[0]) if bad else "")))
-            s = summ.setdefault(f"{v}/{t['kind']}", dict(targets=0, reachable=0, blocked=0, unchecked=0))
+                               hold=t["hold"], n_steps=steps, reachable=reach, path=how,
+                               first_blocked_simultaneous=(" ".join(f"{x:+d}" for x in bad[0]) if bad else "")))
+            s = summ.setdefault(f"{v}/{t['kind']}", dict(targets=0, reachable=0, by_search=0, blocked=0, unchecked=0))
             s["targets"] += 1
             s["reachable" if reach else ("unchecked" if reach is None else "blocked")] += 1
+            s["by_search"] += int(how == "search")
     for name, rows in (("reach_targets.csv", rows_t), ("reach_checks.csv", rows_c)):
         if rows:
             with open(out / name, "w", newline="", encoding="utf-8") as fh:
@@ -190,6 +303,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--run-dir", default=None)
     ap.add_argument("--tag", default=None)
     ap.add_argument("--note", default="")
+    ap.add_argument("--search", action="store_true",
+                    help="path search for every target whose simultaneous path is blocked")
     a = ap.parse_args(argv)
     from experiments.ch_12_case3_sts_support import k3_swp2 as K
     from experiments.ch_12_case3_sts_support.k3_cost import resolve_paths
@@ -204,6 +319,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     def _go(out: Path) -> None:
         (out / "zones.json").write_text(json.dumps(zones, indent=1), "utf-8")
         simulate(out, ops_path, zones, tg, a.jobs, n_chunks)
+        if a.search:
+            search(out, ops_path, zones, tg, a.jobs)
         table(out, tg)
 
     if a.dev_out is not None:
@@ -231,6 +348,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         run.describe_output("reach_targets.csv", "per support point: reachable along its tap path, first blocked step")
         run.describe_output("reach_checks.csv", "per checked (taps, hold): feasible, voltage margin, winding loading")
         run.describe_output("reach_summary.json", "counts per variant and source kind")
+        if a.search:
+            run.describe_output("search/", "<variant>__h<hold>.json: path search for the targets whose simultaneous "
+                                "path is blocked (depth-first over the whole-step tap lattice, subsets of the OLTCs "
+                                "stepping towards the target, at most SEARCH_BUDGET new checks per target)")
 
 
 if __name__ == "__main__":

@@ -216,6 +216,9 @@ def ts_model_net(snapshot: Dict[str, Any]):
         pp.create_ext_grid(net, bus=b, vm_pu=float(net.res_bus.at[b, "vm_pu"]),
                            va_degree=float(net.res_bus.at[b, "va_degree"]), name=f"ts_machine_{int(gi)}")
         net.gen.at[gi, "in_service"] = False
+    # solved once with more iterations: from its DC start pandapower needs 10 (W6) / 11 (W2) iterations
+    # here (2026-11-17); later power flows start from these results
+    pp.runpp(net, calculate_voltage_angles=True, max_iteration=30)
     return net
 
 
@@ -392,7 +395,10 @@ def starts(net, sets: Sets, env: Dict[int, tuple], g: orc.Grid, seed: int = 0):
         for s_, v in q.items():
             n.sgen.at[s_, "q_mvar"] = v
         try:
-            pp.runpp(n, calculate_voltage_angles=True)
+            if sets.boundary.get("boundary_model") == "ts":
+                _runpp_robust(n)
+            else:
+                pp.runpp(n, calculate_voltage_angles=True)
         except Exception:  # noqa: BLE001 -- start dropped
             continue
         bus = n._ppc["bus"]
@@ -748,6 +754,15 @@ TAP_START_OFFSETS = (-3, 3)
 TAP_START_DIR = 3
 
 
+def _runpp_robust(n) -> None:
+    """pandapower power flow; if it does not converge within the default
+    iterations, once more with 50 (large tap offsets in the TS model)."""
+    try:
+        pp.runpp(n, calculate_voltage_angles=True)
+    except Exception:  # noqa: BLE001
+        pp.runpp(n, calculate_voltage_angles=True, max_iteration=50)
+
+
 def net_at_taps(net, sets: Sets, offsets: Dict[int, float]):
     """Copy of ``net`` with coupler j moved by ``offsets[j]`` steps (IBG Q
     unchanged) and its power flow solved; None if it fails."""
@@ -756,7 +771,7 @@ def net_at_taps(net, sets: Sets, offsets: Dict[int, float]):
         t = sets.trafos[j]
         n.trafo3w.at[t, "tap_pos"] = float(n.trafo3w.at[t, "tap_pos"]) + float(s)
     try:
-        pp.runpp(n, calculate_voltage_angles=True)
+        _runpp_robust(n)
     except Exception:  # noqa: BLE001 -- start dropped
         return None
     return n

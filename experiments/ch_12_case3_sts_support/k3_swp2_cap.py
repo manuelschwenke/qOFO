@@ -933,6 +933,40 @@ def maxbody(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
                 rows=rows, axes=axes)
 
 
+def maxaxes(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
+            ref_trafos: Optional[Sequence[int]] = None, mode: str = "individual",
+            span: Optional[int] = None) -> Dict[str, Any]:
+    """E1 +/- and E2 j +/- (the other interfaces held at the pre-tap flows)
+    with the coupler taps as continuous variables (and the best whole-step
+    point): the individual capability with taps, without the body directions.
+    Any number of couplers (positions as in ``capability``)."""
+    net, sets, repro, env, g, chk, positions, sp = _setup(snapshot, label, ref_trafos)
+    n_t = len(sets.trafos)
+    rng = tap_ranges(net, sets, span)
+    one = _free_tap_solver(net, sets, env, g, sp, rng, mode == "common")
+    rows = []
+    for pb in problems(n_t):
+        if pb["kind"] == "E3":
+            continue
+        hold_d = ({k: float(sets.q_base[k]) for k in range(n_t) if k != pb["j"]} if pb["kind"] == "E2" else None)
+        o = one(pb["cost"], hold_d)
+
+        def val(dq, pb=pb):
+            if dq is None:
+                return None
+            return float(np.sum(dq)) if pb["kind"] == "E1" else float(dq[pb["j"]])
+
+        rows.append(dict(kind=pb["kind"], sign=pb["sign"], j=pb["j"],
+                         transformer=(None if pb["j"] is None else positions[pb["j"]] + 1),
+                         value=val(o["dq_all"]), value_int=val(o.get("dq_all_int")), **o))
+    if verbose:
+        print(f"  [{label}] maxaxes {mode} span {span}: {sum(1 for r in rows if r['value'] is not None)}/{len(rows)}",
+              flush=True)
+    return dict(label=label, repro_mvar=repro, model_check=chk, q_base=sets.q_base.tolist(), positions=positions,
+                boundary=sets.boundary, mode=mode, span=span,
+                tap_ranges={int(j): list(v) for j, v in rng.items()}, rows=rows)
+
+
 def maxregion(snapshot: Dict[str, Any], *, label: str, verbose: bool = True,
               ref_trafos: Optional[Sequence[int]] = None, n_angles: int = REGION_ANGLES,
               chunk: int = 0, n_chunks: int = 1, mode: str = "individual",

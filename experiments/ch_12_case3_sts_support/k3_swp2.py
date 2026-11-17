@@ -194,12 +194,14 @@ def _task(variant: str, window: str, block: str, taps: str, path: str, zones: Di
         if s is not None:
             var["tap_offset"] = s
         fn = dict(e4=ka.e4, frontier=ka.frontier, region=ka.region, body=ka.body, maxbody=ka.maxbody,
-                  maxbody_common=ka.maxbody, maxregion=ka.maxregion).get(problem, ka.capability)
+                  maxbody_common=ka.maxbody, maxregion=ka.maxregion, maxaxes=ka.maxaxes).get(problem, ka.capability)
         kw = dict(chunk=chunk, n_chunks=BODY_CHUNKS) if problem == "body" else {}
         if problem in MAXBODY_PROBLEMS:
             kw = dict(chunk=chunk, n_chunks=MAXBODY_CHUNKS, mode=MAXBODY_PROBLEMS[problem], span=span)
         if problem == "maxregion":
             kw = dict(chunk=chunk, n_chunks=MAXREGION_CHUNKS, mode="individual", span=span)
+        if problem == "maxaxes":
+            kw = dict(mode="individual", span=span)
         res = fn(var, label=_fname(variant, window, block, taps, None, s)[:-5], verbose=False,
                  ref_trafos=[int(t) for t in snap["hv"].coupling_trafo_indices], **kw)
         res.update(status="done", **tag)
@@ -232,7 +234,7 @@ def task_list(variants: Sequence[str], windows: Sequence[str], blocks: Sequence[
 def _sub(problem: str) -> str:
     return {"e4": "cap_e4", "frontier": "cap_frontier", "region": "cap_region",
             "body": "cap_body", "maxbody": "cap_maxbody", "maxbody_common": "cap_maxbody_common",
-            "maxregion": "cap_maxregion"}.get(problem, "cap")
+            "maxregion": "cap_maxregion", "maxaxes": "cap_maxaxes"}.get(problem, "cap")
 
 
 def simulate(out: Path, ops: Dict[str, Any], variants: Sequence[str], windows: Sequence[str],
@@ -629,6 +631,26 @@ def write_table_maxbody(out: Path) -> Path:
     return _write(out / "swp2_maxbody.csv", rows)
 
 
+def write_table_maxaxes(out: Path) -> Path:
+    """One row per (variant, window, E1/E2 problem) with free taps: continuous
+    and whole-step value, taps, binding (swp2_maxaxes.csv)."""
+    rows = []
+    for f in sorted((out / "cap_maxaxes").glob("*.json")):
+        d = json.loads(f.read_text("utf-8"))
+        if d.get("status") != "done":
+            rows.append(dict(_head(d), kind="failed", error=d.get("error")))
+            continue
+        for r in d["rows"]:
+            tp = list(r.get("taps") or []) + [None] * 4
+            ti = list(r.get("taps_int") or []) + [None] * 4
+            rows.append(dict(_head(d), mode=d["mode"], span=d.get("span"), kind=r["kind"], sign=r["sign"],
+                             transformer=r["transformer"], value=r["value"], value_int=r["value_int"],
+                             **{f"tap_s{k + 1}": tp[k] for k in range(4)}, **{f"tap_int{k + 1}": ti[k] for k in range(4)},
+                             n_accepted=r["n_accepted"], binding_class=_bind_class(r["binding"]),
+                             reason=r["reason"], reason_int=r.get("reason_int", "")))
+    return _write(out / "swp2_maxaxes.csv", rows)
+
+
 def write_table_maxregion(out: Path) -> Path:
     """One row per (variant, window, pair, direction): the support point of the
     2-D slice of the maximum deliverable shape, continuous and whole-step taps."""
@@ -653,7 +675,8 @@ def write_table_maxregion(out: Path) -> Path:
 def _writer(problem: str):
     return dict(e4=write_table_e4, frontier=write_table_frontier, region=write_table_region,
                 body=write_table_body, maxbody=write_table_maxbody,
-                maxbody_common=write_table_maxbody, maxregion=write_table_maxregion).get(problem, write_table)
+                maxbody_common=write_table_maxbody, maxregion=write_table_maxregion,
+                maxaxes=write_table_maxaxes).get(problem, write_table)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
@@ -667,7 +690,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--note", default="")
     ap.add_argument("--tag", default=None)
     ap.add_argument("--table", type=Path, default=None, help="write swp2_capability.csv; no solving")
-    ap.add_argument("--problem", default="cap", choices=("cap", "e4", "frontier", "region", "body", "maxbody", "maxbody_common", "maxregion"),
+    ap.add_argument("--problem", default="cap", choices=("cap", "e4", "frontier", "region", "body", "maxbody", "maxbody_common", "maxregion", "maxaxes"),
                     help="cap: E1-E3; e4: minimum voltage displacement (design D-a amounts); "
                          "frontier: E1-E3 and d_V at 25-100 %% of each extreme; region: 2-D capability "
                          "regions of every transformer pair")
@@ -711,13 +734,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     if unknown:
         ap.error(f"unknown variants {unknown}")
     if a.boundary != "ideal":
-        if a.problem not in ("cap", "body", "maxregion", *MAXBODY_PROBLEMS) or a.blocks != "zero":
+        if a.problem not in ("cap", "body", "maxregion", "maxaxes", *MAXBODY_PROBLEMS) or a.blocks != "zero":
             ap.error("--boundary ts only with --blocks zero and the cap / body / maxbody / maxregion problems")
         global BOUNDARY
         BOUNDARY = a.boundary
     if a.tap_span is not None:
-        if a.problem not in (*MAXBODY_PROBLEMS, "maxregion"):
-            ap.error("--tap-span only with the maxbody / maxregion problems")
+        if a.problem not in (*MAXBODY_PROBLEMS, "maxregion", "maxaxes"):
+            ap.error("--tap-span only with the maxbody / maxregion / maxaxes problems")
         global TAP_SPAN
         TAP_SPAN = int(a.tap_span)
     if a.problem in ("body", "maxregion", *MAXBODY_PROBLEMS) and a.windows == ",".join(WINDOWS):
@@ -788,6 +811,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                               "third held at the pre-tap flow, the extreme change in 24 directions with the "
                               "coupler tap offsets as continuous OPF variables; whole-step check as maxbody")
                              if a.problem == "maxregion" else
+                             ("E1 +/- and E2 j +/- (others held at the pre-tap flows) with the coupler tap offsets "
+                              "as continuous OPF variables (individual), whole-step check as maxbody")
+                             if a.problem == "maxaxes" else
                              "E1 +/- sum of interface Q (split free); E2 j+/- one transformer, others held "
                              f"+/-{ka.HOLD_TOL_MVAR} Mvar; E3 j+/- one transformer, others free"),
                 "variants": {n: dict(group=v["group"], label=v["label"],
@@ -808,7 +834,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                                    "ideal source at its captured |V| and angle, other STSs at their captured "
                                    "outputs (k3_swp2_cap.ts_model_net)"),
                 **({"tap_span": TAP_SPAN, "tap_span_meaning": "allowed tap travel from the captured position "
-                    "(steps); None = the full tap range"} if a.problem in (*MAXBODY_PROBLEMS, "maxregion") else {}),
+                    "(steps); None = the full tap range"} if a.problem in (*MAXBODY_PROBLEMS, "maxregion", "maxaxes") else {}),
                 "s_base_mva": orc.S_BASE, "jobs": a.jobs, "host": socket.gethostname()},
             time_series="2 captured anchors W6, W2 (run 0004), profiles held (fixed boundary)",
             note=a.note, tag=a.tag, resume=a.run_dir) as run:
@@ -828,7 +854,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         run.describe_output(dict(e4="swp2_e4.csv", frontier="swp2_frontier.csv, swp2_capability.csv",
                                  region="swp2_region.csv", body="swp2_body.csv",
                                  maxbody="swp2_maxbody.csv", maxbody_common="swp2_maxbody.csv",
-                                 maxregion="swp2_maxregion.csv").get(
+                                 maxregion="swp2_maxregion.csv", maxaxes="swp2_maxaxes.csv").get(
                                      a.problem, "swp2_capability.csv"),
                             "one row per variant, window and problem")
         print("done:", counts)

@@ -34,6 +34,8 @@ import numpy as np
 
 from experiments.ch_11_case2_multisystem.ref.k3_tert_screen import MACHINES, R_LIMIT, VARIANT_NAME, _fleet
 
+#: STSs per TS area (Ch 7, tab:ieee39:zones): area 2 holds STS 1-3, area 3 STS 4, area 1 none.
+STS_OF_AREA = {2: ("DSO_1", "DSO_2", "DSO_3"), 3: ("DSO_4",)}
 T_STRESS_S = 30 * 60 + 40          # first disturbance of every candidate (E2 timing)
 T_LAST_S = 240 * 60 + 60           # last disturbance (line / tie opening)
 POST_S = 30 * 60
@@ -85,6 +87,41 @@ def log_metrics(log: list) -> Dict[str, float]:
     vmin = np.nanmin(np.vstack(vmins), axis=0)
     out["vmin_post"] = float(np.nanmin(vmin[post])) if post.any() else float("nan")
     out["vmin_stress"] = float(np.nanmin(vmin[stress]))
+    out.update(sts_log_metrics([r for r, s in zip(log, stress) if s]))
+    return out
+
+
+def sts_log_metrics(recs: list) -> Dict[str, float]:
+    """Per STS over the stress window: IBG output and headroom, interface flow and bus voltages.
+
+    ``sts_up_<m>`` / ``sts_dn_<m>``: time mean of sum(Q_max - Q) / sum(Q - Q_min) over the IBGs [Mvar];
+    ``sts_qabs_<m>``: time mean of sum|Q| [Mvar]; ``sts_qif_<m>``: time mean of the summed coupler flow
+    TS -> STS [Mvar] (negative = export to the TS); ``sts_vmin_<m>`` / ``sts_vmax_<m>``: extremes [pu];
+    ``sts_dev_<m>``: time-RMS of the spatial RMS deviation from the STS set-point [mpu]
+    (``eq:setup:metrics:vcost`` over the window).
+    """
+    out: Dict[str, float] = {}
+    ids = sorted({m for r in recs for m in getattr(r, "dso_der_q_mvar", {})})
+    for m in ids:
+        up, dn, qa, qif, dev, vmn, vmx = [], [], [], [], [], [], []
+        for r in recs:
+            if m in r.dso_der_q_mvar:
+                q = np.asarray(r.dso_der_q_mvar[m], float)
+                hi = np.asarray(r.dso_der_q_max_mvar[m], float)
+                lo = np.asarray(r.dso_der_q_min_mvar[m], float)
+                up.append(float(np.sum(hi - q))); dn.append(float(np.sum(q - lo))); qa.append(float(np.sum(np.abs(q))))
+            qif.append(sum(float(v) for k, v in r.dso_trafo_q_actual_mvar.items() if k.split("|")[0] == m))
+            if m in r.dso_group_v_rms_dev_pu:
+                dev.append(float(r.dso_group_v_rms_dev_pu[m]))
+            if m in r.dso_group_v_min_pu:
+                vmn.append(float(r.dso_group_v_min_pu[m])); vmx.append(float(r.dso_group_v_max_pu[m]))
+        out[f"sts_up_{m}"] = float(np.mean(up)) if up else float("nan")
+        out[f"sts_dn_{m}"] = float(np.mean(dn)) if dn else float("nan")
+        out[f"sts_qabs_{m}"] = float(np.mean(qa)) if qa else float("nan")
+        out[f"sts_qif_{m}"] = float(np.mean(qif)) if qif else float("nan")
+        out[f"sts_dev_{m}"] = float(np.sqrt(np.mean(np.square(dev))) * 1e3) if dev else float("nan")
+        out[f"sts_vmin_{m}"] = float(np.min(vmn)) if vmn else float("nan")
+        out[f"sts_vmax_{m}"] = float(np.max(vmx)) if vmx else float("nan")
     return out
 
 

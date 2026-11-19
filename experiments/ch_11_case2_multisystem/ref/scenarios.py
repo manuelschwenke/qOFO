@@ -183,6 +183,22 @@ SCENARIOS: Dict[str, Dict[str, object]] = {
         start="2016-08-11T03:15:00",
         events=lambda: [_gen(2, _at(30, 40)), _load(14, -600.0, _at(90, 100)),
                         _gen(2, _at(150, 140), "restore"), _line(18, _at(240, 60))]),
+    # Area-3 under-excited candidates (author 2026-11-19: "shouldn't we also have a under-excited case for area 3
+    # then?", "yes, but run on e5power, and take 30 cores there"). Declared before any run; same selection rule
+    # (|r| >= 0.95 for >= 15 min under OFO or OFO+). U2 (-600 Mvar at bus 15) did not bind: under OFO G4 -0.65,
+    # G7 -0.37, most of the surplus went to area 2 over the tie 14-15 until it opened. U4 scales the surplus by
+    # 1.5; U5 places it at the area-3 hub (IEEE 16 = bus 15, MC load bus) and opens the other area-2 tie 16-17
+    # (line 20, MC line). No fallback: a candidate that fails at g_res = 0 is dropped.
+    "TERT_U4": dict(
+        title="K3-TERT U4: as U2 with -900 Mvar at bus 15 (11 Aug 03:15)",
+        start="2016-08-11T03:15:00",
+        events=lambda: [_gen(2, _at(30, 40)), _load(14, -900.0, _at(90, 100)),
+                        _gen(2, _at(150, 140), "restore"), _line(18, _at(240, 60))]),
+    "TERT_U5": dict(
+        title="K3-TERT U5: G4 out, -600 Mvar at bus 16, G4 back, tie 16-17 out (11 Aug 03:15)",
+        start="2016-08-11T03:15:00",
+        events=lambda: [_gen(2, _at(30, 40)), _load(15, -600.0, _at(90, 100)),
+                        _gen(2, _at(150, 140), "restore"), _line(20, _at(240, 60))]),
     "TERT_U1_400": dict(
         title="K3-TERT U1 fallback: as U1 with -400 Mvar at bus 4",
         start="2016-08-11T03:15:00",

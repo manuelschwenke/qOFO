@@ -81,13 +81,64 @@ def log_metrics(log: list) -> Dict[str, float]:
         out[f"ev_post_a{z}"] = float(np.nanmean(e[post]) * 1e3) if post.any() else float("nan")
         out[f"ev_stress_a{z}"] = float(np.nanmean(e[stress]) * 1e3)
         vmins.append(np.array([float(r.zone_v_meas_min.get(z, np.nan)) for r in log]))
-        for s in SOURCES:
-            x = np.array([float(r.zone_q_source_mvar.get(z, {}).get(s, np.nan)) for r in log])
+        tot = np.zeros(int(stress.sum()))
+        for s in SOURCES + ("Equivalent",):
+            x = np.array([float(r.zone_q_source_mvar.get(z, {}).get(s, 0.0 if s == "Equivalent" else np.nan))
+                          for r in log])
             out[f"q_{s}_a{z}"] = float(np.nanmean(x[stress]))
+            tot += np.nan_to_num(x[stress])
+        # Area balance: the sources sum to the area's reactive demand (loads + losses - charging), which
+        # changes with the voltage profile -- the residual of the accounting.
+        out[f"q_demand_a{z}"] = float(np.mean(tot))
     vmin = np.nanmin(np.vstack(vmins), axis=0)
     out["vmin_post"] = float(np.nanmin(vmin[post])) if post.any() else float("nan")
     out["vmin_stress"] = float(np.nanmin(vmin[stress]))
     out.update(sts_log_metrics([r for r, s in zip(log, stress) if s]))
+    out.update(robust_reserve([r for r, s in zip(log, stress) if s]))
+    return out
+
+
+def robust_reserve(recs: list) -> Dict[str, float]:
+    """Directional synchronous reserve over the stress window, robust forms (2026-11-19, author: "make fronts
+    robust"). Per area, over the records at which the area has an in-service machine (as
+    ``metrics_case2.area_metrics``): time mean, 5th percentile and minimum of R+ and R-, and the time means of
+    sum Q, sum Q_max and sum Q_min (so that dR+ = dQ_max - dQ splits into capability and output). ``_all``:
+    the sum over the three areas per record (an area without a machine counts 0), time mean."""
+    out: Dict[str, float] = {}
+    rp_all = np.zeros(len(recs))
+    rm_all = np.zeros(len(recs))
+    for z in MACHINES:
+        rp, rm, qs, qh, ql = [], [], [], [], []
+        src: Dict[str, List[float]] = {s: [] for s in SOURCES + ("Equivalent", "demand")}
+        for k, r in enumerate(recs):
+            f = _fleet(r, z)
+            if f is None:
+                continue
+            q, lo, hi, keep = f
+            if not keep.any():
+                continue
+            a, b = float(np.sum((hi - q)[keep])), float(np.sum((q - lo)[keep]))
+            rp.append(a); rm.append(b); rp_all[k] += a; rm_all[k] += b
+            qs.append(float(np.sum(q[keep]))); qh.append(float(np.sum(hi[keep]))); ql.append(float(np.sum(lo[keep])))
+            # Q accounting on the same records (the area balance: sources sum to the area's demand)
+            qsrc = r.zone_q_source_mvar.get(z, {})
+            tot = 0.0
+            for s in SOURCES + ("Equivalent",):
+                v = float(qsrc.get(s, 0.0))
+                src[s].append(v); tot += v
+            src["demand"].append(tot)
+        for s, v in src.items():
+            out[f"qw_{s}_a{z}"] = float(np.mean(v)) if v else float("nan")
+        for nm, v in (("rp", rp), ("rm", rm)):
+            v = np.asarray(v)
+            out[f"{nm}_wmean_a{z}"] = float(v.mean()) if v.size else float("nan")
+            out[f"{nm}_p5_a{z}"] = float(np.percentile(v, 5)) if v.size else float("nan")
+            out[f"{nm}_wmin_a{z}"] = float(v.min()) if v.size else float("nan")
+        out[f"sgq_wmean_a{z}"] = float(np.mean(qs)) if qs else float("nan")
+        out[f"sgqmax_wmean_a{z}"] = float(np.mean(qh)) if qh else float("nan")
+        out[f"sgqmin_wmean_a{z}"] = float(np.mean(ql)) if ql else float("nan")
+    out["rp_wmean_all"] = float(rp_all.mean())
+    out["rm_wmean_all"] = float(rm_all.mean())
     return out
 
 
@@ -129,12 +180,13 @@ def run_rows(rd: Path) -> List[Dict[str, object]]:
     man = json.loads((rd / "run_manifest.json").read_text(encoding="utf-8"))
     sc = man["parameters"]["scenario"]
     g = float((man["parameters"].get("config_set") or {}).get("tso_g_res_sg", 0.0))
+    seed = int(man["parameters"].get("noise_seed", 0))
     met = json.loads((rd / "metrics.json").read_text(encoding="utf-8")) if (rd / "metrics.json").exists() else {}
     rows = []
     for vdir in sorted(p for p in rd.iterdir() if p.is_dir() and (p / "log.pkl").exists()):
         st = json.loads((vdir / "status.json").read_text(encoding="utf-8"))
         row: Dict[str, object] = dict(scenario=sc, variant=VARIANT_NAME.get(vdir.name, vdir.name), g_res=g,
-                                      status=st.get("status"), run=rd.name)
+                                      noise_seed=seed, status=st.get("status"), run=rd.name)
         m = met.get(vdir.name, {})
         row["e_v"] = float(m.get("e_v_rms_areas", np.nan)) * 1e3
         for z, a in (m.get("areas") or {}).items():
@@ -171,7 +223,7 @@ def main() -> None:
     with ProcessPoolExecutor(max_workers=a.jobs) as ex:
         for rr in ex.map(run_rows, map(Path, a.runs)):
             rows.extend(rr)
-    df = pd.DataFrame(rows).sort_values(["scenario", "variant", "g_res"])
+    df = pd.DataFrame(rows).sort_values(["scenario", "variant", "g_res", "noise_seed"])
     df.to_csv(a.out, index=False)
     pd.set_option("display.width", 250)
     show = ["scenario", "variant", "g_res", "status", "t_lim_min", "t_over_min", "r_peak", "rsym_mean", "e_v",

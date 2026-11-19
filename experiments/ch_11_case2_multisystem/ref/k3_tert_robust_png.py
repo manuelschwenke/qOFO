@@ -57,6 +57,9 @@ def paired(d: pd.DataFrame, sc: str) -> pd.DataFrame:
             D = lambda c: r[c] - b[c]
             rows.append(dict(
                 seed=int(seed), g=int(r.g_res), e_v=r.e_v, res_mean=r[f"{R}_wmean_a{a}"], res_p5=r[f"{R}_p5_a{a}"],
+                d_ev=D("e_v"), d_p5=D(f"{R}_p5_a{a}"),
+                d_fv=(np.sqrt(sum(r[f"sts_dev_{m}"] ** 2 for m in G) / len(G))
+                      - np.sqrt(sum(b[f"sts_dev_{m}"] ** 2 for m in G) / len(G))),
                 gain=D(f"{R}_wmean_a{a}"),
                 used=-sum(D(f"{head}_{m}") for m in G),
                 f_v=np.sqrt(sum(r[f"sts_dev_{m}"] ** 2 for m in G) / len(G)),

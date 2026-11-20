@@ -27,4 +27,14 @@ nothing changes for any variant. The TS-OFO ignores the new fields.
 
 ## Smoke (laptop, R2 = E2, first 45 min)
 
-SMOKE_RESULTS
+Script `docs/daily_log/11_2026/2026-11-20_adopt_smoke.py`, 135 records each. Outputs are on the laptop in
+`C:\Users\Manuel Schwenke\qOFO_runs\adopt_smoke_20261120\`.
+
+| Run | Result |
+|---|---|
+| S2, `interval`, no droop, against the R2 run of record (`_r2_dip27/0005_..._dip27/S2/log.pkl`) | Max coupler-flow difference 9.3e-10 Mvar. S2 reads the common endpoints, and they equal the interval form. No mixed-sign call. |
+| S2, ADOPT (joint box + droop) | Runs (214 s). No joint-box fallback, no mixed-sign call. Droop active: effective summed setpoints at 45 min DSO_1 −33.8, DSO_2 −37.7, DSO_3 −18.5, DSO_4 −111.2 Mvar. |
+| O3, ADOPT | Runs (108 s). No fallback, no mixed-sign call. |
+
+Not checked: S2 with ADOPT over the full horizon, and its effect on the S2 metrics. These come from the overnight
+runs.

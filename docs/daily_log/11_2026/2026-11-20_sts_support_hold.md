@@ -189,3 +189,27 @@ Findings:
   episodes are exactly its episodes).
 - Cost: OFO+ in the record campaign took 16.6 CPU-h on e5power (107 episodes, median 8.3 min, max 19.5 min); run
   locally with 5–6 workers (RAM-limited).
+
+## R3 with the rating droop (2026-11-20)
+
+Runs (laptop, branch at ae38246; mirrored with all of today's runs to
+`results/ch_11_case2_multisystem/ref/_support_hold_2026-11-20/`): 0019 base (all options off), 0020 rating droop
+(mean D 2000 Mvar/pu, dead band 0.01 pu, droop-share hand-over). Reference: R3 of record
+`0008_2026-11-12_144210_run_ref_screen_Q4M_dip27` (local `qOFO_rerun_dip`). Script and output:
+`2026-11-20_r3_droop_compare.py/.out`.
+
+- Identity: 0019 is bit-identical to the record (max |Δe_2| = 0, max |Δ supply| = 0).
+- The droop is silent before the load step at 271:00 (0 % of the records; every stage RMS up to 271 min identical to
+  the record, including the ramps): the dead band absorbs the drift within a dispatch interval.
+- At the 300 Mvar load step: Δe^post_2 7.4 → 3.1 mpu, W 168.5 → 75.0 Mvar·min, area-2 peak after the step
+  26.7 → 22.4 mpu, area-2 RMS 271–360 min 8.6 → 7.9 mpu; supply of STS 1–3 at 274:00 −269 → −317 Mvar.
+- Run: ē_v 6.84 → 6.76 mpu, ē_v,2 6.18 → 5.95; coupler ops/reversals 22/9 → 19/5; STS V_min 0.986 → 0.996 pu;
+  AVR travel and banks unchanged.
+
+## MC moved to e5wimi (author 2026-11-20)
+
+The MC test runs on e5wimi directly from the shared checkout `Z:\Python_Projekte\qOFO` (author: same checkout on all
+machines). Handover rewritten accordingly (`experiments/ch_11_case2_multisystem/mc/HANDOVER_mc_droop.md`, copy at
+`Z:\Python_Projekte\HANDOVER_mc_droop_2026-11-20.md`). The Z: checkout was switched from `res/trial-v5-2026-11-09` to
+`res/sts-support-hold-2026-11-20` and fast-forwarded to the MC branch head; the author's two uncommitted trial-v5
+files (incl. the 27-min warm-up `evaluate_mc.py`) are in `git stash`.

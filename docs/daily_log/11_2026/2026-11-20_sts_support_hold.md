@@ -159,3 +159,21 @@ Findings:
   Δe^post_2 (4.3 mpu) than without dead band.
 - Hold + rebase(after_hold) remains best at the event (scarcity 15.8 vs 17.5). The droop trails because the STS's own
   voltage rise lowers its target between dispatches (parent does not model D).
+
+## run_multi_system_ofo.py: R2/R3 selection and the remedies (author request 2026-11-20)
+
+- `experiments/ch_11_case2_multisystem/ref/scenarios.py`: the R3 entries `P2R_B03B15_L_Q4S` and `P2R_B03B15_L_Q4M`
+  (300 Mvar at bus 4 at 271:00, R3 of record) committed. They existed only as an uncommitted edit in the
+  `qOFO_rerun_dip` worktree.
+- `experiments/run_multi_system_ofo.py`:
+  - Constants `R2 = "E2"`, `R3 = "P2R_B03B15_L_Q4M"`; `SCENARIO = R2` preselected (VARIANT "O3").
+  - `scenario_config` now applies the scenario's load ramps (`profile_ramps`), as `ref/run_ref.py` does; before,
+    R3 would have run without its ramps.
+  - `TRIAL_ON_SCENARIO = False`: the trial paramset (`trial_061d_v4_run0008`) is no longer put on top of a scenario,
+    so R2/R3 run with the weights of record (`ch9_selected_nr_2026_11_v5`).
+  - `REMEDY` (`none` | `hold_rebase` | `droop_2000` | `droop_rating_db`, default `droop_rating_db`) and `REMEDIES`
+    (config overrides).
+  - `build_config()` factored out of `main()`; prints scenario, weights and remedy.
+- Check: for R2 and R3, with remedy `none` and `droop_rating_db`, `build_config()` equals the config `run_ref` builds
+  for O3 field by field (except live plots, verbose, result_dir). Headless 6-min smoke of R2 + droop_rating_db: ok.
+- Console output contains non-cp1252 characters (e.g. "→"); a piped run needs `PYTHONUTF8=1`, as run_ref sets it.

@@ -336,11 +336,17 @@ def make_config() -> MultiTSOConfig:
 #  Case-2 scenarios (period + events)
 # =============================================================================
 
-#: Case-2 scenario to run instead of make_config's period and events: a key of
-#: ``experiments/ch_11_case2_multisystem/ref/scenarios.py``, e.g. ``"GA"``
-#: (08 Jan 2016 06:00, G3 decommitted by the merit order, A's events).
-#: ``None`` runs :func:`make_config`.
-SCENARIO: Optional[str] = 'E2' #'GA'
+#: The two reference runs of thesis Ch 10 (ch:case3:nominal), as scenario keys.
+#: R2: 05 Jan 2016 08:00, G3 out, 600 Mvar at bus 4, G3 back, line 3-4 out.
+#: R3: 06 Nov 2016 08:00, two load ramps at B03/B15, 300 Mvar at bus 4 at 271:00.
+R2: str = "E2"
+R3: str = "P2R_B03B15_L_Q4M"
+
+#: Case-2 scenario to run instead of make_config's period and events: ``R2``,
+#: ``R3`` or any key of ``experiments/ch_11_case2_multisystem/ref/scenarios.py``,
+#: e.g. ``"GA"`` (08 Jan 2016 06:00, G3 decommitted by the merit order, A's
+#: events).  ``None`` runs :func:`make_config`.
+SCENARIO: Optional[str] = R2
 #: Case-2 variant for :data:`SCENARIO`, a key of
 #: ``experiments/ch_11_case2_multisystem/variants.py``: "O3" (OFO+, STS
 #: access), "O2" (OFO, no STS access), "L2", "S1", "S2", "M".
@@ -362,9 +368,35 @@ SCENARIO_NOISE_SEED: int = 20261027
 #:       of run 0006 before its settling confirmation;
 #:   "trial_061d_v4_run0008" (2026-11-05): the procedure-v4 selection
 #:       061dadc05755 of run 0008 (settling PASS) before its W5 report.
-#: Also applied on top of a :data:`SCENARIO` config (in place of its paramset
-#: of record).
+#: Applied on top of a :data:`SCENARIO` config (in place of its paramset of
+#: record) only if :data:`TRIAL_ON_SCENARIO` is True.
 TRIAL_PARAMSET: Optional[str] = "trial_061d_v4_run0008"
+#: Apply :data:`TRIAL_PARAMSET` also to a :data:`SCENARIO` run.  False (since
+#: 2026-11-20) keeps the paramset of record of the Case-2 runs
+#: (``variants.PARAMSET``), so R2/R3 here use the weights of the thesis runs.
+TRIAL_ON_SCENARIO: bool = False
+
+#: Interface remedy against the withdrawal of STS support between two TS
+#: dispatches (2026-11-20, test branch res/sts-support-hold-2026-11-20; see
+#: docs/daily_log/11_2026/2026-11-20_sts_support_hold.md).  A key of
+#: :data:`REMEDIES`; ``"none"`` is the configuration of the thesis runs.
+REMEDY: str = "droop_rating_db"
+#: Config overrides per remedy (MultiTSOConfig fields).
+REMEDIES = {
+    # thesis runs of record: Q tracking of the held set-point
+    "none": {},
+    # STS supply hold after a > 20 mpu dip until the next set-point, and the
+    # parent re-bases the held couplers on the realised flow
+    "hold_rebase": dict(sts_support_hold_mpu=20.0, tso_pcc_rebase="after_hold"),
+    # interface droop D = 2000 Mvar/pu per STS, droop share handed over
+    "droop_2000": dict(sts_iface_droop_mvar_per_pu=2000.0, tso_pcc_rebase="droop"),
+    # interface droop scaled by the IBG rating of each STS (mean 2000 Mvar/pu),
+    # dead band 0.01 pu, droop share handed over
+    "droop_rating_db": dict(sts_iface_droop_mvar_per_pu=2000.0,
+                            sts_iface_droop_scale="rating",
+                            sts_iface_droop_deadband_pu=0.01,
+                            tso_pcc_rebase="droop"),
+}
 #: Run :func:`main` on the doubled-DSO_3 network the Chapter-9 weights are
 #: designed and evaluated on (``_ch9_selected_design.FROZEN_DSO_*``);
 #: :func:`make_config` itself is symmetric.
@@ -391,10 +423,57 @@ def scenario_config(name: str, variant: str = "O3",
     cfg = v.resolved(variant, minutes, sc.events(name), noise_seed)
     if sc.start_time(name) is not None:
         cfg = dataclasses.replace(cfg, start_time=sc.start_time(name))
+    if sc.ramps(name):
+        # The load ramps of R3 (as ref/run_ref.py applies them).
+        cfg = dataclasses.replace(cfg, profile_ramps=tuple(sc.ramps(name)))
     base = make_config()
     live = {f.name: getattr(base, f.name) for f in dataclasses.fields(base)
             if f.name.startswith("live_plot_")}
     return dataclasses.replace(cfg, verbose=1, **live)
+
+
+def build_config() -> MultiTSOConfig:
+    """The configuration :func:`main` runs (module constants above).
+
+    With :data:`SCENARIO` set: :func:`scenario_config` for :data:`VARIANT`,
+    i.e. the config ``ref/run_ref.py`` gives that variant (weights of record,
+    events, period, ramps), plus :data:`REMEDY`.  Without: :func:`make_config`
+    with the selected or trial weights, plus :data:`REMEDY`.
+    """
+    from experiments.ch_09_parameter_selection._ch9_selected_design import (
+        SELECTED_PARAMSET,
+    )
+    if REMEDY not in REMEDIES:
+        raise ValueError(f"REMEDY {REMEDY!r} not in {sorted(REMEDIES)}")
+    if SCENARIO is not None:
+        from experiments.ch_11_case2_multisystem import variants as v
+        cfg = scenario_config(SCENARIO, VARIANT)
+        weights = f"{v.PARAMSET} (paramset of record of the Case-2 runs)"
+        if TRIAL_ON_SCENARIO and TRIAL_PARAMSET is not None:
+            cfg = apply_paramset(cfg, TRIAL_PARAMSET)
+            weights = f"{TRIAL_PARAMSET} (trial, on top of the scenario)"
+        label = {R2: "R2", R3: "R3"}.get(SCENARIO, SCENARIO)
+        print(f"Case-2 scenario {label} ({SCENARIO}), variant {VARIANT}: start "
+              f"{cfg.start_time:%Y-%m-%d %H:%M}, {cfg.n_total_s / 60:.0f} min, "
+              f"{len(cfg.contingencies)} events, {len(cfg.profile_ramps or ())} ramps")
+    else:
+        cfg = apply_paramset(make_config(), TRIAL_PARAMSET or SELECTED_PARAMSET)
+        weights = TRIAL_PARAMSET or SELECTED_PARAMSET
+        if TRIAL_FROZEN_NETWORK:
+            from experiments.ch_09_parameter_selection._ch9_selected_design import (
+                FROZEN_DSO_DER_SCALE, FROZEN_DSO_LOAD_P_SCALE,
+            )
+            cfg = dataclasses.replace(cfg, dso_der_scale=dict(FROZEN_DSO_DER_SCALE),
+                                      dso_load_p_scale=dict(FROZEN_DSO_LOAD_P_SCALE))
+        # TEST (couplers also track interface Q) was 1.0; 0.0 since 2026-11-03 for the
+        # trial set, as in its diagnostics (couplers voltage-driven only).
+        cfg = dataclasses.replace(cfg, dso_gamma_oltc_q=0.0)
+    if REMEDIES[REMEDY]:
+        cfg = dataclasses.replace(cfg, **REMEDIES[REMEDY])
+    cfg.validate_integrator_mode()
+    print(f"Controller weights: {weights}")
+    print(f"Interface remedy: {REMEDY} {REMEDIES[REMEDY] or ''}")
+    return cfg
 
 
 def main() -> None:
@@ -421,28 +500,7 @@ def main() -> None:
     # ch9_selected_band_2026_10_a1 = c08b1d3d33ab (weight-selection procedure
     # 2026-10-28 with the STS engagement bound).  Earlier sets remain as
     # parameter sets and can be applied here by name instead.
-    from experiments.ch_09_parameter_selection._ch9_selected_design import (
-        SELECTED_PARAMSET,
-    )
-    if SCENARIO is not None:
-        cfg = scenario_config(SCENARIO, VARIANT)
-        if TRIAL_PARAMSET is not None:
-            cfg = apply_paramset(cfg, TRIAL_PARAMSET)
-        print(f"Case-2 scenario {SCENARIO}, variant {VARIANT}: start "
-              f"{cfg.start_time:%Y-%m-%d %H:%M}, {cfg.n_total_s / 60:.0f} min, "
-              f"{len(cfg.contingencies)} events")
-    else:
-        cfg = apply_paramset(make_config(), TRIAL_PARAMSET or SELECTED_PARAMSET)
-        if TRIAL_FROZEN_NETWORK:
-            from experiments.ch_09_parameter_selection._ch9_selected_design import (
-                FROZEN_DSO_DER_SCALE, FROZEN_DSO_LOAD_P_SCALE,
-            )
-            cfg = dataclasses.replace(cfg, dso_der_scale=dict(FROZEN_DSO_DER_SCALE),
-                                      dso_load_p_scale=dict(FROZEN_DSO_LOAD_P_SCALE))
-        # TEST (couplers also track interface Q) was 1.0; 0.0 since 2026-11-03 for the
-        # trial set, as in its diagnostics (couplers voltage-driven only).
-        cfg = dataclasses.replace(cfg, dso_gamma_oltc_q=0.0)
-    print(f"Controller weights: {TRIAL_PARAMSET or SELECTED_PARAMSET}")
+    cfg = build_config()
     run_dir = new_run_dir("run_multi_system_ofo", cfg)
     log = run_multi_tso_dso(cfg)
     with (run_dir.root / "records.pkl").open("wb") as handle:

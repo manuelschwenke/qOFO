@@ -264,6 +264,74 @@ def coupler_dip_trigger(v_prev: Optional[float], v_now: float,
     return dv_mpu if dv_mpu < -float(threshold_mpu) else None
 
 
+def rebase_pcc_inputs(
+    ctrl: TSOController,
+    measurement: Measurement,
+    trafo_indices: Optional[List[int]],
+    offsets: Dict[int, float],
+) -> Dict[int, float]:
+    """Hand-over of the parent's interface inputs (``tso_pcc_rebase``,
+    2026-11-20).
+
+    The TS-OFO steps ``u(k+1) = u(k) + sigma`` from its own last command.
+    This replaces the PCC entries of ``u(k)`` for ``trafo_indices`` (all
+    PCC couplers of ``ctrl`` if ``None``) by the realised value
+
+        Q_meas,j - offsets[j],
+
+    the measured HV-side flow of the coupler minus the persistent TSO-bank
+    feedforward ``q_itf_sh_offset`` (the STS is dispatched ``u_pcc + offset``,
+    so the realised ``u_pcc`` is the flow minus the offset; the CAIR band of
+    the same dispatch is anchored the same way).  Call it before the
+    controller's step.  Returns ``{trafo: realised - commanded}`` [Mvar] for
+    every entry it changed; couplers missing from the measurement are left
+    alone.
+    """
+    if ctrl._u_current is None:
+        return {}
+    pcc = [int(t) for t in ctrl.config.pcc_trafo_indices]
+    if not pcc:
+        return {}
+    want = set(pcc) if trafo_indices is None else (
+        {int(t) for t in trafo_indices} & set(pcc))
+    if not want:
+        return {}
+    mapping = ctrl.config.der_mapping
+    n_der = mapping.n_der if mapping is not None else len(ctrl.config.der_indices)
+    itf = [int(t) for t in np.asarray(measurement.interface_transformer_indices)]
+    q_meas = np.asarray(measurement.interface_q_hv_side_mvar, dtype=np.float64)
+    shifts: Dict[int, float] = {}
+    for i, t in enumerate(pcc):
+        if t not in want or t not in itf:
+            continue
+        new = float(q_meas[itf.index(t)]) - float(offsets.get(t, 0.0))
+        old = float(ctrl._u_current[n_der + i])
+        ctrl._u_current[n_der + i] = new
+        shifts[t] = new - old
+    return shifts
+
+
+def shift_pcc_inputs(
+    ctrl: TSOController,
+    deltas: Dict[int, float],
+) -> Dict[int, float]:
+    """Add ``deltas[trafo]`` [Mvar] to the PCC entries of the parent's state
+    ``u(k)`` (``tso_pcc_rebase='droop'``, 2026-11-20): the droop share of the
+    interface droop is handed over, while the command itself (and with it a
+    request the STS could not realise) is kept.  Returns the applied shifts."""
+    if ctrl._u_current is None or not deltas:
+        return {}
+    pcc = [int(t) for t in ctrl.config.pcc_trafo_indices]
+    mapping = ctrl.config.der_mapping
+    n_der = mapping.n_der if mapping is not None else len(ctrl.config.der_indices)
+    out: Dict[int, float] = {}
+    for i, t in enumerate(pcc):
+        if t in deltas:
+            ctrl._u_current[n_der + i] += float(deltas[t])
+            out[t] = float(deltas[t])
+    return out
+
+
 class _OLTCRateLimiter:
     """Per-step ``DiscreteTapControl`` rate limiter for local-mode OLTCs.
 

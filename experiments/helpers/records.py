@@ -379,6 +379,25 @@ class MultiTSOIterationRecord:
     dso_coupler_dip_release: Dict[str, str] = field(default_factory=dict)
     """STSs whose running dip hold a safeguard ended at this step, with the
     reason (``'v_band'`` or ``'der_headroom'``, 2026-11-12)."""
+    dso_support_hold: Dict[str, float] = field(default_factory=dict)
+    """STSs whose supply hold the dip trigger started at this step, with the
+    measured change of the mean TS-side coupler-bus voltage [mpu]
+    (``sts_support_hold_mpu``, 2026-11-20).  Empty when nothing fired."""
+    dso_support_hold_active: Dict[str, bool] = field(default_factory=dict)
+    """STSs whose step at this record was taken under the supply hold."""
+    dso_support_hold_end: Dict[str, str] = field(default_factory=dict)
+    """STSs whose supply hold ended at this step, with the reason
+    (``'setpoint'``, ``'v_band'`` or ``'der_headroom'``)."""
+    dso_support_hold_slack_mvar: Dict[str, float] = field(default_factory=dict)
+    """Slack of the supply-hold row in the step at this record [Mvar]."""
+    dso_q_set_eff_mvar: Dict[str, float] = field(default_factory=dict)
+    """Sum over the couplers of the set-point the STS-OFO tracked at this
+    step under the interface droop (``sts_iface_droop_mvar_per_pu``,
+    2026-11-20) [Mvar]; the parent's set-point stays in ``dso_q_set_mvar``."""
+    tso_pcc_rebase_mvar: Dict[int, float] = field(default_factory=dict)
+    """Per coupler (trafo3w index), the shift of the parent's interface input
+    by the rebase at this dispatch, realised minus commanded [Mvar]
+    (``tso_pcc_rebase``, 2026-11-20).  Empty when no rebase acted."""
 
     # Per-HV-group line loading stats and balance aggregates.
     dso_group_i_max_pct:    Dict[str, float] = field(default_factory=dict)

@@ -19,6 +19,11 @@ with its console in ``results/ch_11_case2_multisystem/ref/_queue/<tag>.log``.
 Usage::
 
     python -X utf8 -m experiments.ch_11_case2_multisystem.ref.k3_tert_queue --jobs FILE --cpus 6-35 [--note TEXT]
+        [--config-set KEY=VALUE ...] [--tag-prefix P] [--stagger S]
+
+2026-11-20: ``--config-set`` items go to every job after ``tso_g_res_sg`` (the rerun with the adopted interface
+passes the C+I CAIR and interface-droop settings), ``--tag-prefix`` replaces ``tert_q``, and ``--stagger`` pauses
+between starts so that the run folders get distinct numbers.
 
 Author: Manuel Schwenke / Claude Code (2026-11-19)
 """
@@ -69,7 +74,14 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--jobs", required=True, type=Path)
     ap.add_argument("--cpus", required=True)
     ap.add_argument("--note", default="K3-TERT queue on e5power (author 2026-11-19)")
+    # 2026-11-20 (rerun with the adopted interface): further run_ref --config-set items for every job, a tag
+    # prefix of their own, and a pause between starts so that run folders get distinct numbers.
+    ap.add_argument("--config-set", action="append", default=[], metavar="KEY=VALUE",
+                    help="passed to every run_ref call, after tso_g_res_sg (repeatable)")
+    ap.add_argument("--tag-prefix", default="tert_q")
+    ap.add_argument("--stagger", type=float, default=0.0, help="seconds between two starts")
     a = ap.parse_args(argv)
+    extra = [x for item in a.config_set for x in ("--config-set", item)]
     jobs = _jobs(a.jobs if a.jobs.is_absolute() else ROOT / a.jobs)
     cpus = _cpus(a.cpus)
     QDIR.mkdir(parents=True, exist_ok=True)
@@ -81,12 +93,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     while pending or running:
         while pending and free:
             s, v, g, n = pending.pop(0)
-            tag = f"tert_q_{s}_g{int(g)}_{v}_n{n}"
+            tag = f"{a.tag_prefix}_{s}_g{int(g)}_{v}_n{n}"
             cpu = free.pop(0)
             logf = (QDIR / f"{tag}.log").open("w", encoding="utf-8")
             cmd = [sys.executable, "-X", "utf8", "-m", "experiments.ch_11_case2_multisystem.ref.run_ref",
                    "--scenario", s, "--variants", v, "--jobs", "1", "--noise-seed", str(n),
-                   "--config-set", f"tso_g_res_sg={g}", "--tag", tag, "--note", f"{a.note}; g_res={g}, seed {n}"]
+                   "--config-set", f"tso_g_res_sg={g}", *extra,
+                   "--tag", tag, "--note", f"{a.note}; g_res={g}, seed {n}"]
             p = subprocess.Popen(cmd, cwd=ROOT, stdout=logf, stderr=subprocess.STDOUT)
             try:
                 psutil.Process(p.pid).cpu_affinity([cpu])
@@ -94,6 +107,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 _log(f"WARNING: could not pin {tag} to cpu {cpu}: {e}")
             running[p.pid] = (p, tag, cpu, time.time())
             _log(f"start {tag} on cpu {cpu} (pid {p.pid}); {len(pending)} pending")
+            if a.stagger > 0.0 and pending and free:
+                time.sleep(a.stagger)
         time.sleep(5.0)
         for pid in list(running):
             p, tag, cpu, t0 = running[pid]

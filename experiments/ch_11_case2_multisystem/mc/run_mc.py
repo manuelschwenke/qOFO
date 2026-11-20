@@ -491,7 +491,20 @@ def _config(name: str, start: _dt.datetime, events: List[ContingencyEvent],
     over = dict(start_time=start, result_dir=str(scratch), verbose=0)
     if dt_s is not None:
         over["dt_s"] = float(dt_s)
-    return dataclasses.replace(cfg, **over)
+    cfg = dataclasses.replace(cfg, **over)
+    # --config-set (2026-11-20): config overrides of the campaign for every
+    # variant run (not the prescreen), passed to the workers through the env.
+    cs = os.environ.get(CONFIG_SET_ENV)
+    if cs and name in json.loads(os.environ.get(CONFIG_SET_VARIANTS_ENV, "[]") or "[]"):
+        cfg = dataclasses.replace(cfg, **json.loads(cs))
+        cfg.validate_integrator_mode()
+    return cfg
+
+
+#: Environment variables that carry ``--config-set`` and the variants it
+#: applies to into the worker processes (2026-11-20).
+CONFIG_SET_ENV = "PART3_MC_CONFIG_SET"
+CONFIG_SET_VARIANTS_ENV = "PART3_MC_CONFIG_SET_VARIANTS"
 
 
 def _run(cfg) -> Tuple[Optional[list], Optional[BaseException]]:
@@ -1056,6 +1069,23 @@ def report(out: Path, n_valid: int, rule: str = WINDOW_RULE,
 # ---------------------------------------------------------------------------
 #  Main
 # ---------------------------------------------------------------------------
+def _parse_config_set(items: Optional[List[str]]) -> Dict[str, Any]:
+    """``KEY=VALUE`` pairs of ``--config-set`` (2026-11-20, as in
+    ``ref/run_ref.py``): VALUE is read as a Python literal when it is one,
+    else kept as a string."""
+    import ast
+    out: Dict[str, Any] = {}
+    for it in items or []:
+        if "=" not in it:
+            raise SystemExit(f"--config-set expects KEY=VALUE, got {it!r}")
+        k, val = it.split("=", 1)
+        try:
+            out[k.strip()] = ast.literal_eval(val.strip())
+        except (ValueError, SyntaxError):
+            out[k.strip()] = val.strip()
+    return out
+
+
 def _campaign_parameters(args: argparse.Namespace) -> Dict[str, Any]:
     """The declared constants, for the run's README and provenance block.
 
@@ -1067,6 +1097,8 @@ def _campaign_parameters(args: argparse.Namespace) -> Dict[str, Any]:
             "n_valid_max": getattr(args, "max_valid", N_VALID_MAX),
             "v_end_is_failure": False,
             "buffer": getattr(args, "buffer", 0),
+            "config_set": _parse_config_set(getattr(args, "config_set", None)),
+            "prescreen_from": getattr(args, "prescreen_from", None),
             "uc_void_rule": ("an outage event of a machine the unit commitment "
                              "keeps off-line is void with its restore; class "
                              "from the events that apply (2026-11-07)"),
@@ -1180,6 +1212,15 @@ def main() -> None:
     ap.add_argument("--max-valid", type=int, default=N_VALID_MAX,
                     help="stop condition: the window uses at most this many valid "
                          "episodes")
+    ap.add_argument("--config-set", action="append", default=None,
+                    metavar="KEY=VALUE",
+                    help="override a MultiTSOConfig field for every run of the "
+                         "--variants of this call (not the prescreen); repeatable, "
+                         "recorded in the campaign parameters (2026-11-20)")
+    ap.add_argument("--prescreen-from", default=None, metavar="CAMPAIGN",
+                    help="copy the prescreen JSONs of this campaign folder first, "
+                         "so that the episodes are exactly its episodes "
+                         "(2026-11-20)")
     ap.add_argument("--buffer", type=int, default=0,
                     help="also run --variants on the next BUFFER valid episodes "
                          "after the first --n from the start, so that the "
@@ -1212,6 +1253,13 @@ def main() -> None:
     if unknown:
         raise SystemExit(f"unknown variant(s) {unknown}; available {sorted(VARIANTS)}")
     _check_gurobi(args.allow_no_gurobi)
+    cs = _parse_config_set(args.config_set)
+    if cs:
+        # validate once here; the workers apply it in _config
+        dataclasses.replace(resolved(variants[0], args.minutes), **cs).validate_integrator_mode()
+        os.environ[CONFIG_SET_ENV] = json.dumps(cs)
+        os.environ[CONFIG_SET_VARIANTS_ENV] = json.dumps(variants)
+        print(f"  [config-set] {cs} for {variants}", flush=True)
 
     if found is not None and not (found / MANIFEST).exists():
         print(f"  [campaign] WARNING: {found} is not a documented run folder; "
@@ -1283,6 +1331,15 @@ def _simulate(out: Path, args: argparse.Namespace, variants: List[str]) -> None:
     # (N_O3 when O3 is part of the call).
     n_o3 = getattr(args, "n_o3", 0) if "O3" in variants else 0
     n_buf = max(0, int(getattr(args, "buffer", 0) or 0))
+    src = getattr(args, "prescreen_from", None)
+    if src:
+        # --prescreen-from: the episodes of an earlier campaign, exactly.
+        n_cp = 0
+        for p in sorted((Path(src) / "prescreen").glob("*.json")):
+            if not (d["pre"] / p.name).exists():
+                shutil.copy2(p, d["pre"] / p.name)
+                n_cp += 1
+        print(f"  [prescreen] {n_cp} prescreen(s) copied from {src}", flush=True)
     valid = _prescreen_until(d, out, args, max(args.n + n_buf, n_o3))
 
     # Phase 2: variant runs, longest variant first; skip what exists (resume).

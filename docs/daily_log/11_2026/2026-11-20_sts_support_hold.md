@@ -177,3 +177,15 @@ Findings:
 - Check: for R2 and R3, with remedy `none` and `droop_rating_db`, `build_config()` equals the config `run_ref` builds
   for O3 field by field (except live plots, verbose, result_dir). Headless 6-min smoke of R2 + droop_rating_db: ok.
 - Console output contains non-cp1252 characters (e.g. "→"); a piped run needs `PYTHONUTF8=1`, as run_ref sets it.
+
+## MC test of the rating droop (author request 2026-11-20)
+
+- Branch `res/mc-droop-2026-11-20` = MC code of record 455441f (`res/mc-dip27-2026-11-12`, campaign
+  `mc/0004_2026-11-12_154150_run_mc_v5rb_dip27`) merged with `res/sts-support-hold-2026-11-20` (merge 9a308e2, no
+  conflicts; 55 tests pass). Local worktree `C:/Users/Manuel Schwenke/qOFO_runs/qOFO_mc_droop`.
+- `mc/run_mc.py`: `--config-set KEY=VALUE` (applied in `_config` to the runs of the call's `--variants`, not to the
+  prescreen; passed to the workers through `PART3_MC_CONFIG_SET` / `PART3_MC_CONFIG_SET_VARIANTS`; recorded in the
+  campaign parameters) and `--prescreen-from CAMPAIGN` (copies that campaign's prescreen JSONs first, so the
+  episodes are exactly its episodes).
+- Cost: OFO+ in the record campaign took 16.6 CPU-h on e5power (107 episodes, median 8.3 min, max 19.5 min); run
+  locally with 5–6 workers (RAM-limited).

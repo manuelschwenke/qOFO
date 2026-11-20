@@ -185,6 +185,15 @@ class DSOControllerConfig:
         path is dead but its consumers still query this property)."""
         return bool(self.use_qv_local_loop and self.qv_apply_mode == "v_ref")
 
+    cair_mode: str = "interval"
+    """Form of the capability declared to the TS (2026-11-20).  ``"interval"``:
+    one interval per interface, each the projection of the DER headroom box
+    (the thesis CAIR, eq:cascade:q_max/q_min).  ``"joint_box"``: the
+    largest box around the present flows whose corners are all realisable
+    by one DER change inside the headroom box
+    (:func:`controller.joint_cair.joint_capability_box`), so that every
+    vector of setpoints inside it is realisable to first order."""
+
     qv_saturation_eps_mvar: float = 1.0
     """Tolerance for the active-set saturation detector.  When realized
     Q is within this tolerance of either capability rail, the
@@ -617,6 +626,30 @@ class DSOController(BaseOFOController):
                     q_interface_min[i] += sensitivity * dq_max
                     q_interface_max[i] += sensitivity * dq_min
 
+        # Joint CAIR (2026-11-20): replace the per-interface intervals by the
+        # largest jointly realisable box of the same model.  The interval form
+        # is kept for the record; a failed solve falls back to it (counted).
+        self._last_capability_interval_min_delta = q_interface_min.copy()
+        self._last_capability_interval_max_delta = q_interface_max.copy()
+        if self.config.cair_mode == "joint_box":
+            from controller.joint_cair import joint_capability_box
+            S_j = np.asarray(dQ_interface_dQ_der[:n_interfaces, :n_der], dtype=np.float64)
+            dn_j = np.asarray(q_der_min[:n_der], dtype=np.float64) - np.asarray(q_der_current[:n_der], dtype=np.float64)
+            up_j = np.asarray(q_der_max[:n_der], dtype=np.float64) - np.asarray(q_der_current[:n_der], dtype=np.float64)
+            jmin, jmax, jinfo = joint_capability_box(S_j, dn_j, up_j)
+            self._last_joint_cair_status = jinfo.get("status")
+            _st = getattr(self, "_joint_cair_status_counts", {})
+            _st[str(jinfo.get("status"))] = _st.get(str(jinfo.get("status")), 0) + 1
+            if jinfo.get("warnings"):
+                _st["with_warning"] = _st.get("with_warning", 0) + 1
+            self._joint_cair_status_counts = _st
+            if jmin is None:
+                self._joint_cair_fallbacks = getattr(self, "_joint_cair_fallbacks", 0) + 1
+            else:
+                q_interface_min, q_interface_max = jmin, jmax
+        elif self.config.cair_mode != "interval":
+            raise ValueError(f"cair_mode {self.config.cair_mode!r}: 'interval' or 'joint_box'")
+
         # Cache the absolute interface-Q capability envelope (Mvar) so the
         # cascade live plot can overlay it on the per-PCC Q traces.  The
         # message itself ships deltas; the absolute bound the TSO will use
@@ -628,6 +661,8 @@ class DSOController(BaseOFOController):
         )
         self._last_capability_q_iface_min_mvar = q_iface_now + q_interface_min
         self._last_capability_q_iface_max_mvar = q_iface_now + q_interface_max
+        self._last_capability_interval_q_iface_min_mvar = q_iface_now + self._last_capability_interval_min_delta
+        self._last_capability_interval_q_iface_max_mvar = q_iface_now + self._last_capability_interval_max_delta
         # Neutral point (S2): the flow with every converter at Q = 0, from the
         # same open-loop sensitivities and the same measurement as the
         # interval, so it lies inside it whenever 0 lies inside every unit's

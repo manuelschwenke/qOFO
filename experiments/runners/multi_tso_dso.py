@@ -1700,6 +1700,7 @@ def _run_multi_tso_dso_impl(
             # the class default 0.90 .. 1.10, which the config default equals.
             v_min_pu=config.dso_v_min_pu,
             v_max_pu=config.dso_v_max_pu,
+            cair_mode=config.dso_cair_mode,
         )
 
         dso_s_rated = np.array(

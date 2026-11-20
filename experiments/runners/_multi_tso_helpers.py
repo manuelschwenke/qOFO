@@ -883,6 +883,11 @@ def _record_dso_group_and_transformer_data(
             if cap_min_vec is not None and k < len(cap_min_vec):
                 rec.dso_trafo_q_cap_min_mvar[trafo_key] = float(cap_min_vec[k])
                 rec.dso_trafo_q_cap_max_mvar[trafo_key] = float(cap_max_vec[k])
+                int_min = getattr(dso_ctrl, "_last_capability_interval_q_iface_min_mvar", None)
+                int_max = getattr(dso_ctrl, "_last_capability_interval_q_iface_max_mvar", None)
+                if int_min is not None and k < len(int_min):
+                    rec.dso_trafo_q_cap_interval_min_mvar[trafo_key] = float(int_min[k])
+                    rec.dso_trafo_q_cap_interval_max_mvar[trafo_key] = float(int_max[k])
 
             if trafo_idx in net.res_trafo3w.index:
                 rec.dso_trafo_q_actual_mvar[trafo_key] = float(

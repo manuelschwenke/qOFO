@@ -302,6 +302,11 @@ class MultiTSOIterationRecord:
     # to overlay the achievable band behind the setpoint and actual traces.
     dso_trafo_q_cap_min_mvar: Dict[str, float] = field(default_factory=dict)
     dso_trafo_q_cap_max_mvar: Dict[str, float] = field(default_factory=dict)
+    # The interval-form CAIR of the same message (absolute, Mvar), recorded
+    # also when the joint box is declared (dso_cair_mode="joint_box",
+    # 2026-11-20); equal to the two fields above under "interval".
+    dso_trafo_q_cap_interval_min_mvar: Dict[str, float] = field(default_factory=dict)
+    dso_trafo_q_cap_interval_max_mvar: Dict[str, float] = field(default_factory=dict)
 
     # Explicit grouping metadata for fail-fast plotting
     dso_trafo_group:      Dict[str, str] = field(default_factory=dict)

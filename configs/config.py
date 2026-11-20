@@ -2402,6 +2402,12 @@ class MultiTSOConfig:
     at the interface via ``Q_PCC_set`` adjustments rather than overload
     the DSO.  Set ``0.0`` to keep the rows informational only."""
 
+    dso_cair_mode: str = "interval"
+    """Capability declared by every STS controller (2026-11-20, experiment):
+    ``"interval"`` (thesis CAIR, one interval per coupling transformer) or
+    ``"joint_box"`` (largest jointly realisable box of the same linear model,
+    ``controller/joint_cair.py``).  Passed to ``DSOControllerConfig.cair_mode``."""
+
     tso_pcc_capability_on_output: bool = False
     """If True, apply DSO-reported PCC capability bounds to the physical
     ``Q_PCC`` output (so a shunt switch is counted against DSO

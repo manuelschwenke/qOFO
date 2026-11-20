@@ -522,11 +522,19 @@ class SVRZoneController:
         convention at the HV port (``core.message.CapabilityMessage``).
         """
         qn = getattr(message, "q_neutral_mvar", None)
+        # 2026-11-20: S2 reads the common endpoints (all converters at one
+        # bound together) when sent, not the box declared to the TS-OFO.  Its
+        # level moves every coupler along one line between the neutral point
+        # and an endpoint, which is realisable under any CAIR form.
+        cmin = getattr(message, "q_common_min_mvar", None)
+        cmax = getattr(message, "q_common_max_mvar", None)
+        lo_d = message.q_min_mvar if cmin is None else cmin
+        hi_d = message.q_max_mvar if cmax is None else cmax
         for i, t in enumerate(message.interface_transformer_indices):
             t = int(t)
             if t in self.pcc_trafo_indices:
                 self._cap[t] = (
-                    float(message.q_min_mvar[i]), float(message.q_max_mvar[i]),
+                    float(lo_d[i]), float(hi_d[i]),
                     float(qn[i]) if qn is not None else float("nan"),
                 )
 

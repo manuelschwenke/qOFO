@@ -216,6 +216,8 @@ class CapabilityMessage:
         q_min_mvar: NDArray[np.float64],
         q_max_mvar: NDArray[np.float64],
         q_neutral_mvar: Optional[NDArray[np.float64]] = None,
+        q_common_min_mvar: Optional[NDArray[np.float64]] = None,
+        q_common_max_mvar: Optional[NDArray[np.float64]] = None,
     ) -> None:
         """
         Initialise a CapabilityMessage.
@@ -247,6 +249,15 @@ class CapabilityMessage:
         #: sensitivities.  One scalar per coupler, read only by the classical
         #: reference with sub-transmission access (S2); ``None`` if not sent.
         self.q_neutral_mvar = q_neutral_mvar
+        #: Common endpoints per interface [Mvar, delta from the current flow,
+        #: same convention as q_min/q_max] (2026-11-20): the lower and the
+        #: higher of the two flow changes with ALL converters at their lower
+        #: or at their upper bound.  Read by S2 instead of q_min/q_max, so
+        #: that S2 keeps its realisable line under the joint box; equal to
+        #: the interval form when every converter column has one sign.
+        #: ``None`` if not sent (S2 then reads q_min/q_max).
+        self.q_common_min_mvar = q_common_min_mvar
+        self.q_common_max_mvar = q_common_max_mvar
 
     @property
     def n_interfaces(self) -> int:

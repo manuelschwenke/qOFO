@@ -650,6 +650,26 @@ class DSOController(BaseOFOController):
         elif self.config.cair_mode != "interval":
             raise ValueError(f"cair_mode {self.config.cair_mode!r}: 'interval' or 'joint_box'")
 
+        # Common endpoints (2026-11-20, read by S2 only): the change of the
+        # interface flows when ALL converters move together to their upper or
+        # to their lower bound.  Both are realisable vectors, so the classical
+        # reference with access (one level per area, a line between the
+        # neutral point and an endpoint) stays realisable under any cair_mode.
+        # Per interface the lower and the higher of the two; this equals the
+        # interval form whenever every converter column has one sign.  When it
+        # does not, the per-interface minima no longer form one realisable
+        # vector; such calls are counted (_cair_common_mixed_count).
+        _S_c = np.asarray(dQ_interface_dQ_der[:n_interfaces, :n_der], dtype=np.float64)
+        _qc = np.asarray(q_der_current[:n_der], dtype=np.float64)
+        _all_up = _S_c @ (np.asarray(q_der_max[:n_der], dtype=np.float64) - _qc)
+        _all_dn = _S_c @ (np.asarray(q_der_min[:n_der], dtype=np.float64) - _qc)
+        q_common_min = np.minimum(_all_up, _all_dn)
+        q_common_max = np.maximum(_all_up, _all_dn)
+        if not (np.allclose(q_common_min, _all_up) or np.allclose(q_common_min, _all_dn)):
+            self._cair_common_mixed_count = getattr(self, "_cair_common_mixed_count", 0) + 1
+        self._last_capability_common_min_delta = q_common_min.copy()
+        self._last_capability_common_max_delta = q_common_max.copy()
+
         # Cache the absolute interface-Q capability envelope (Mvar) so the
         # cascade live plot can overlay it on the per-PCC Q traces.  The
         # message itself ships deltas; the absolute bound the TSO will use
@@ -680,8 +700,10 @@ class DSOController(BaseOFOController):
             q_min_mvar=q_interface_min,
             q_max_mvar=q_interface_max,
             q_neutral_mvar=np.asarray(q_neutral, dtype=np.float64),
+            q_common_min_mvar=q_common_min,
+            q_common_max_mvar=q_common_max,
         )
-    
+
     def apply_qw_reset(self, measurement: Measurement) -> None:
         """Reset the DER block of ``_u_current`` to the measured Q per DER.
 

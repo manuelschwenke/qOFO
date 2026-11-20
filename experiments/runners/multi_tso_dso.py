@@ -5607,6 +5607,12 @@ def _run_multi_tso_dso_impl(
                         _cap_max[_ci] -= _off
                     cap_msg.q_min_mvar = _cap_min
                     cap_msg.q_max_mvar = _cap_max
+                    # The common endpoints (read by S2) shift the same way.
+                    if getattr(cap_msg, "q_common_min_mvar", None) is not None:
+                        _off_v = np.array([q_itf_sh_offset.get(int(_ct), 0.0)
+                                           for _ct in cap_msg.interface_transformer_indices])
+                        cap_msg.q_common_min_mvar = np.asarray(cap_msg.q_common_min_mvar, dtype=np.float64) - _off_v
+                        cap_msg.q_common_max_mvar = np.asarray(cap_msg.q_common_max_mvar, dtype=np.float64) - _off_v
                 # Deliver to the responsible TSO controller.
                 target_tso = next(
                     ctrl for ctrl in tso_controllers.values()

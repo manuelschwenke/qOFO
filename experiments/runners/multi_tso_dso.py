@@ -173,7 +173,9 @@ from experiments.runners._multi_tso_helpers import (
     dip_hold_release_reason,
     hold_area_couplers,
     measured_vm,
+    rebase_pcc_inputs,
     set_coupler_relay_band,
+    shift_pcc_inputs,
     taps_changed,
     _OLTCRateLimiter,
     _build_gen_mix_groups,
@@ -1702,6 +1704,18 @@ def _run_multi_tso_dso_impl(
     _dip_hv_buses: Dict[str, List[int]] = {}
     _dip_v_prev: Dict[str, float] = {}
     _dip_hold_left: Dict[str, int] = {}    # STS steps of a running dip hold
+    # Supply hold of the STS-OFO (sts_support_hold_mpu, 2026-11-20): its own
+    # trigger state (same signal as the dip hold) and the STSs whose hold
+    # runs until the parent's next set-point.
+    _sup_v_prev: Dict[str, float] = {}
+    _sup_hold: Dict[str, bool] = {}
+    # Interface droop (sts_iface_droop_mvar_per_pu, 2026-11-20): the parent's
+    # set-point per coupler (controller order), the per-coupler TS-side
+    # voltage anchor, and whether the anchor is still to be taken.
+    _drp_base: Dict[str, NDArray[np.float64]] = {}
+    _drp_anchor: Dict[str, NDArray[np.float64]] = {}
+    _drp_pending: Dict[str, bool] = {}
+    _drp_D: Dict[str, float] = {}          # D per STS (uniform or by IBG rating)
 
     # =========================================================================
     # STEP 8: Initialise MultiTSOCoordinator
@@ -4622,6 +4636,47 @@ def _run_multi_tso_dso_impl(
                     upper_b.append(bank_b.level + max([0] + directions_b))
                 tso_controllers[z_b].set_shunt_bank_state(lower_b, upper_b)
 
+            # ── Hand-over of the interface inputs (tso_pcc_rebase,
+            # 2026-11-20).  Before the MIQP, the PCC entries of the parent's
+            # state u(k) are set to the realised value Q_meas - offset, for
+            # every coupler ('always') or for the couplers of STSs whose
+            # supply hold runs at this dispatch ('after_hold').  'off' (the
+            # default) leaves u(k) at the last command, as before.
+            if config.tso_pcc_rebase == "droop":
+                # Hand-over of the interface droop: the droop share in force
+                # (effective minus base set-point of the last STS step, per
+                # coupler) is added to the command; the command itself stays.
+                for z_rb, ctrl_rb in tso_controllers.items():
+                    _dd: Dict[int, float] = {}
+                    for _d in sorted(set(zone_defs[z_rb].pcc_dso_ids)):
+                        if _d not in _drp_base or _drp_pending.get(_d, True):
+                            continue
+                        _off_d = (np.asarray(dso_controllers[_d].q_setpoint_mvar, dtype=np.float64)
+                                  - _drp_base[_d])
+                        for _t, _o in zip(dso_controllers[_d].config.interface_trafo_indices, _off_d):
+                            _dd[int(_t)] = float(_o)
+                    rec.tso_pcc_rebase_mvar.update(shift_pcc_inputs(ctrl_rb, _dd))
+            elif config.tso_pcc_rebase != "off":
+                for z_rb, ctrl_rb in tso_controllers.items():
+                    if config.tso_pcc_rebase == "always":
+                        _rb_trafos = None
+                    else:
+                        _rb_trafos = [
+                            int(_t)
+                            for _d in sorted(set(zone_defs[z_rb].pcc_dso_ids))
+                            if _sup_hold.get(_d, False)
+                            for _t in dso_controllers[_d].config.interface_trafo_indices
+                        ]
+                        if not _rb_trafos:
+                            continue
+                    _rb = rebase_pcc_inputs(
+                        ctrl_rb, measurements[z_rb], _rb_trafos, q_itf_sh_offset)
+                    rec.tso_pcc_rebase_mvar.update(_rb)
+                    if _rb and verbose >= 1 and config.tso_pcc_rebase == "after_hold":
+                        print(f"  [pcc-rebase z{z_rb}] t={time_s:.0f}s: "
+                              + ", ".join(f"t{_t} {_s:+.1f}" for _t, _s in sorted(_rb.items()))
+                              + " Mvar (realised - commanded)", flush=True)
+
             # Run decentralised TSO step for all zones
             tso_outputs = coordinator.step(
                 measurements,
@@ -5203,6 +5258,18 @@ def _run_multi_tso_dso_impl(
                 rec.dso_q_set_mvar[dso_id] = float(msg.q_setpoints_mvar.sum())
                 last_dso_q_set_mvar[dso_id] = msg.q_setpoints_mvar.copy()
 
+        # ── Supply hold: expiry with the parent's set-point (2026-11-20) ────
+        # Every STS-OFO receives a new set-point at each parent dispatch
+        # (TS-OFO above, or the RVR of S2), so a running hold ends here.
+        if run_tso and _sup_hold:
+            for _d in sorted(_sup_hold):
+                if _sup_hold[_d]:
+                    rec.dso_support_hold_end[_d] = "setpoint"
+                    if verbose >= 1:
+                        print(f"  [support-hold {_d}] t={time_s:.0f}s: "
+                              f"ended by the parent's set-point", flush=True)
+                _sup_hold[_d] = False
+
         # ── DSO step (all zones) ──────────────────────────────────────────────
         if run_dso and not _local_dso:
             for dso_id, dso_ctrl in dso_controllers.items():
@@ -5262,6 +5329,104 @@ def _run_multi_tso_dso_impl(
                             if verbose >= 1:
                                 print(f"  [coupler-dip-hold {dso_id}] t={time_s:.0f}s: "
                                       f"hold released early ({_why})", flush=True)
+
+                # ── Supply hold after a sudden voltage dip (2026-11-20) ────
+                # Same rate trigger as the dip hold (own state).  On a dip the
+                # STS-OFO may not withdraw supply until the parent's next
+                # set-point (expiry above); not started in a step in which the
+                # parent has just dispatched, because that set-point already
+                # saw the event.  Ended early by the two dip-hold safeguards.
+                if config.sts_support_hold_mpu > 0.0:
+                    if dso_id not in _dip_hv_buses:
+                        _dip_hv_buses[dso_id] = [
+                            int(net.trafo3w.at[int(_t), "hv_bus"])
+                            for _t in dso_ctrl.config.interface_trafo_indices
+                        ]
+                    _v_sup = coupler_bus_mean_vm(meas_dso, _dip_hv_buses[dso_id])
+                    _dv_sup = coupler_dip_trigger(
+                        _sup_v_prev.get(dso_id), _v_sup,
+                        float(config.sts_support_hold_mpu))
+                    _sup_v_prev[dso_id] = _v_sup
+                    if _dv_sup is not None and not run_tso:
+                        _sup_hold[dso_id] = True
+                        rec.dso_support_hold[dso_id] = float(_dv_sup)
+                        if verbose >= 1:
+                            print(f"  [support-hold {dso_id}] t={time_s:.0f}s: "
+                                  f"coupler-bus V {_dv_sup:+.1f} mpu in one STS step, "
+                                  f"supply held until the next set-point",
+                                  flush=True)
+                    if _sup_hold.get(dso_id, False):
+                        _der_p_s = dso_ctrl._extract_der_active_power(meas_dso)
+                        _q_lo_s, _q_hi_s = dso_ctrl.actuator_bounds.compute_der_q_bounds(_der_p_s)
+                        _why_s = dip_hold_release_reason(
+                            measured_vm(meas_dso, list(dso_ctrl.config.voltage_bus_indices)),
+                            float(dso_ctrl.config.v_min_pu), float(dso_ctrl.config.v_max_pu),
+                            float(config.sts_coupler_dip_hold_release_v_margin_pu),
+                            meas_dso.der_q_mvar, _q_lo_s, _q_hi_s,
+                            float(config.sts_coupler_dip_hold_release_headroom))
+                        if _why_s is not None:
+                            _sup_hold[dso_id] = False
+                            rec.dso_support_hold_end[dso_id] = _why_s
+                            if verbose >= 1:
+                                print(f"  [support-hold {dso_id}] t={time_s:.0f}s: "
+                                      f"released early ({_why_s})", flush=True)
+                    dso_ctrl.set_supply_hold(
+                        _sup_hold.get(dso_id, False),
+                        g_z=float(config.sts_support_hold_g_z))
+                    if _sup_hold.get(dso_id, False):
+                        rec.dso_support_hold_active[dso_id] = True
+
+                # ── Interface droop (2026-11-20) ──────────────────────────
+                # The STS-OFO tracks Q_set,j + (D/n_c) (V_TS,j - anchor_j).
+                # At a parent dispatch receive_setpoint has just written the
+                # new Q_set: keep it as the base and take the anchor at the
+                # next STS step, when the parent's commands are in the plant
+                # (the term is zero until then).
+                if config.sts_iface_droop_mvar_per_pu > 0.0:
+                    if not _drp_D:
+                        _D0 = float(config.sts_iface_droop_mvar_per_pu)
+                        _rat = {
+                            _d: float(sum(float(net.sgen.at[int(_s), "sn_mva"])
+                                          for _s in _c.config.der_indices))
+                            for _d, _c in dso_controllers.items()
+                        }
+                        if config.sts_iface_droop_scale == "rating":
+                            _mean = float(np.mean(list(_rat.values())))
+                            _drp_D.update({_d: _D0 * _r / _mean for _d, _r in _rat.items()})
+                        else:
+                            _drp_D.update({_d: _D0 for _d in _rat})
+                        if verbose >= 1:
+                            print("  [iface-droop] D per STS [Mvar/pu]: "
+                                  + ", ".join(f"{_d} {_drp_D[_d]:.0f} (S {_rat[_d]:.0f} MVA)"
+                                              for _d in sorted(_drp_D)), flush=True)
+                    if dso_id not in _dip_hv_buses:
+                        _dip_hv_buses[dso_id] = [
+                            int(net.trafo3w.at[int(_t), "hv_bus"])
+                            for _t in dso_ctrl.config.interface_trafo_indices
+                        ]
+                    if run_tso or dso_id not in _drp_base:
+                        _drp_base[dso_id] = np.asarray(
+                            dso_ctrl.q_setpoint_mvar, dtype=np.float64).copy()
+                        _drp_pending[dso_id] = True
+                        _drp_off = np.zeros_like(_drp_base[dso_id])
+                    else:
+                        _v_drp = measured_vm(meas_dso, _dip_hv_buses[dso_id])
+                        if _drp_pending.get(dso_id, True):
+                            _drp_anchor[dso_id] = _v_drp.copy()
+                            _drp_pending[dso_id] = False
+                            _drp_off = np.zeros_like(_drp_base[dso_id])
+                        else:
+                            _dv_drp = _v_drp - _drp_anchor[dso_id]
+                            _db = float(config.sts_iface_droop_deadband_pu)
+                            if _db > 0.0:
+                                _dv_drp = np.sign(_dv_drp) * np.maximum(
+                                    np.abs(_dv_drp) - _db, 0.0)
+                            _drp_off = (
+                                _drp_D[dso_id] / float(len(_v_drp))
+                            ) * _dv_drp
+                    dso_ctrl.q_setpoint_mvar = _drp_base[dso_id] + _drp_off
+                    rec.dso_q_set_eff_mvar[dso_id] = float(
+                        np.sum(dso_ctrl.q_setpoint_mvar))
 
                 # --- Capability message: DSO → TSO (must precede TSO solve) ----------
                 tso_id = dso_to_tso_id[dso_id]
@@ -5411,6 +5576,10 @@ def _run_multi_tso_dso_impl(
                     if dso_out.z_slack is not None
                     and np.size(dso_out.z_slack) else 0.0
                 )
+                if rec.dso_support_hold_active.get(dso_id, False):
+                    _xs = getattr(dso_ctrl, "_last_extra_slack", np.zeros(0))
+                    rec.dso_support_hold_slack_mvar[dso_id] = (
+                        float(np.max(np.abs(_xs))) if np.size(_xs) else 0.0)
                 plant.apply_u(writes_from_dso(dso_ctrl.config, dso_out.u_new))
 
         # ── End-of-step Power flow ─────────────────────────────────────

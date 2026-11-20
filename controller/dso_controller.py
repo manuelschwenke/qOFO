@@ -366,6 +366,62 @@ class DSOController(BaseOFOController):
         self._T_prime_unique_buses: Optional[List[int]] = None
         self._T_prime_K_diag: Optional[NDArray[np.float64]] = None
 
+        # Supply hold (2026-11-20, ``sts_support_hold_mpu`` of the runner):
+        # while active, the MIQP gets one extra soft row that keeps the
+        # predicted SUM of the interface flows from rising (load convention:
+        # the supply to the TS may stay or grow, but not fall).  Set and
+        # cleared by the runner through :meth:`set_supply_hold`.
+        self._supply_hold_active: bool = False
+        self._supply_hold_g_z: float = 1e4
+
+    def set_supply_hold(self, active: bool, g_z: Optional[float] = None) -> None:
+        """Switch the supply hold on or off for the following steps.
+
+        While it is on, :meth:`_extra_output_rows` adds the soft constraint
+
+            sum_j Q_iface,j(k) + sum_j (H_Q sigma)_j  <=  sum_j Q_iface,j(k)
+
+        i.e. the step may not raise the summed interface flow (load
+        convention, so it may not withdraw supply from the TS).  ``g_z`` is
+        the slack weight of that row [1/Mvar^2]; ``None`` keeps the present
+        one.  The tracking term and every other row are unchanged.
+        """
+        self._supply_hold_active = bool(active)
+        if g_z is not None:
+            if not (float(g_z) > 0.0):
+                raise ValueError(f"supply-hold g_z must be > 0, got {g_z!r}")
+            self._supply_hold_g_z = float(g_z)
+
+    @property
+    def supply_hold_active(self) -> bool:
+        """Whether the supply hold constrains the next step."""
+        return self._supply_hold_active
+
+    def _extra_output_rows(
+        self,
+        measurement: Measurement,
+        H: NDArray[np.float64],
+        y_current: NDArray[np.float64],
+    ):
+        """The supply-hold row (see :meth:`set_supply_hold`), else ``None``.
+
+        The interface-Q rows are the first ``n_interfaces`` rows of ``H`` and
+        ``y`` (:meth:`_get_output_limits`), so the row is their sum, with
+        the measured summed flow as both its value and its upper limit.
+        """
+        n_if = len(self.config.interface_trafo_indices)
+        if not self._supply_hold_active or n_if == 0:
+            return None
+        h_sum = np.asarray(H[:n_if, :], dtype=np.float64).sum(axis=0)
+        q_sum = float(np.sum(np.asarray(y_current[:n_if], dtype=np.float64)))
+        return (
+            h_sum.reshape(1, -1),
+            np.array([q_sum]),
+            np.array([-1e9]),
+            np.array([q_sum]),
+            np.array([self._supply_hold_g_z]),
+        )
+
     def receive_setpoint(self, message: SetpointMessage) -> None:
         """
         Receive a setpoint message from the TSO controller.

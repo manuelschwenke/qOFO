@@ -313,6 +313,8 @@ class BaseOFOController(ABC):
         self._n_continuous: int = 0
         self._n_integer: int = 0
         self._integer_indices: List[int] = []
+        # Slacks of the extra MIQP rows of the last step (2026-11-20).
+        self._last_extra_slack: NDArray[np.float64] = np.zeros(0)
 
         # ---- Caches populated lazily in step() / initialise() ----
         # Expanded per-DER H (shape n_out × n_controls).  Tracked by the
@@ -594,6 +596,33 @@ class BaseOFOController(ABC):
         # initialise() and stored on the instance — just fetch them.
         g_w_vector, g_u_vector = self._get_per_variable_weights()
 
+        # Step 6c: Optional extra soft output rows (2026-11-20, e.g. the STS
+        #   supply hold of :class:`DSOController`).  ``None`` (the default)
+        #   passes H, y and the limits unchanged, so the problem is the same
+        #   as before.  The extra rows enter only the MIQP: y_predicted and
+        #   z_slack below keep the controller's own output layout.
+        n_out_base = len(y_current)
+        H_prob, y_prob = H, y_current
+        y_lower_prob, y_upper_prob = y_lower, y_upper
+        g_z_prob = self.params.g_z
+        extra_rows = self._extra_output_rows(measurement, H, y_current)
+        if extra_rows is not None:
+            h_x, y_x, lo_x, hi_x, gz_x = extra_rows
+            H_prob = np.vstack([H, np.atleast_2d(h_x)])
+            y_prob = np.concatenate([y_current, np.atleast_1d(y_x)])
+            y_lower_prob = np.concatenate([y_lower, np.atleast_1d(lo_x)])
+            y_upper_prob = np.concatenate([y_upper, np.atleast_1d(hi_x)])
+            gz_base = np.broadcast_to(
+                np.asarray(self.params.g_z, dtype=np.float64), (n_out_base,))
+            gz_x = np.atleast_1d(np.asarray(gz_x, dtype=np.float64))
+            if not np.any(gz_base > 0.0):
+                # The solver makes every row soft as soon as one slack
+                # weight is positive.  With hard own rows, the extra rows
+                # stay hard as well (weight 0), so the own rows are not
+                # softened by them.
+                gz_x = np.zeros_like(gz_x)
+            g_z_prob = np.concatenate([gz_base, gz_x])
+
         # Step 7: Build and solve MIQP problem
         #   alpha scales continuous variables only; discrete actuators
         #   use alpha=1 (they cannot move "a fraction of a step").
@@ -601,22 +630,29 @@ class BaseOFOController(ABC):
         problem = build_miqp_problem(
             alpha=alpha,
             u_current=self._u_current,
-            y_current=y_current,
-            H=H,
+            y_current=y_prob,
+            H=H_prob,
             grad_f=grad_f,
             u_lower=u_lower,
             u_upper=u_upper,
-            y_lower=y_lower,
-            y_upper=y_upper,
+            y_lower=y_lower_prob,
+            y_upper=y_upper_prob,
             g_w=self.params.g_w,
             g_u=self.params.g_u,
-            g_z=self.params.g_z,
+            g_z=g_z_prob,
             integer_indices=self._integer_indices,
             g_w_vector=g_w_vector,
             g_u_vector=g_u_vector,
         )
 
         result = self.solver.solve(problem)
+        # Slack of the extra rows (empty without them), kept apart from the
+        # controller's own output slacks.
+        self._last_extra_slack = (
+            np.asarray(result.z, dtype=np.float64)[n_out_base:].copy()
+            if extra_rows is not None and result.z is not None
+            else np.zeros(0)
+        )
 
         if not result.is_feasible:
             raise RuntimeError(
@@ -695,13 +731,32 @@ class BaseOFOController(ABC):
             u_integer=u_integer,
             y_predicted=y_predicted,
             sigma=sigma,
-            z_slack=result.z,
+            z_slack=(result.z if extra_rows is None or result.z is None
+                     else np.asarray(result.z)[:n_out_base]),
             objective_value=result.objective_value,
             solver_status=result.status,
             solve_time_s=result.solve_time_s,
             objective_terms=objective_terms,
         )
-    
+
+    def _extra_output_rows(
+        self,
+        measurement: Measurement,
+        H: NDArray[np.float64],
+        y_current: NDArray[np.float64],
+    ) -> Optional[Tuple[NDArray[np.float64], NDArray[np.float64],
+                        NDArray[np.float64], NDArray[np.float64],
+                        NDArray[np.float64]]]:
+        """Extra soft output rows for this step's MIQP (2026-11-20).
+
+        Returns ``None`` (no extra row, the default) or a tuple
+        ``(h, y, y_lower, y_upper, g_z)``: ``h`` has one row per extra output
+        over the controller's own ``u``, the other four one entry each.  The
+        rows are appended to ``H``, ``y`` and the limits and get their own
+        slack weights.  Subclasses override this; the base class adds none.
+        """
+        return None
+
     def reset(self) -> None:
         """
         Reset the controller to uninitialised state.

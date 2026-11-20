@@ -2191,6 +2191,75 @@ class MultiTSOConfig:
     saturated the couplers are the only actuator left.  (R2 OFO+ h27: the
     smallest share during the hold is 0.13.)"""
 
+    sts_support_hold_mpu: float = 0.0  # added 2026-11-20
+    """Rate trigger of the STS SUPPLY hold, in mpu per STS step (thesis Ch 10,
+    the withdrawal of droop support between two TS dispatches; author
+    2026-11-20, test only).  Same signal and semantics as
+    :attr:`sts_coupler_dip_hold_mpu` (mean measured TS-side coupler-bus
+    voltage of one STS against the previous STS step, dips only), but its
+    own state.  On a dip, the STS-OFO gets the soft constraint that its step
+    may not raise the SUMMED interface flow (load convention: no withdrawal
+    of supply), :meth:`DSOController.set_supply_hold`.  The tracking term is
+    unchanged.  The hold ends with the next set-point of the parent (the next
+    TS dispatch or RVR update), or early by the two dip-hold safeguards (STS
+    band, upward DER headroom).  It does not start in a step in which the
+    parent has just dispatched, because that set-point already saw the event.
+    0 = off, as in every run before 2026-11-20."""
+
+    sts_support_hold_g_z: float = 1e4  # added 2026-11-20
+    """Slack weight [1/Mvar^2] of the supply-hold row.  At g_q = 0.4 and a
+    tracking error of 300 Mvar the marginal benefit of a withdrawal is about
+    2 * 0.4 * 300 = 240 per Mvar, so 1e4 leaves a slack of about 0.01 Mvar:
+    effectively a hard row.  It stays far below the STS voltage slacks
+    (g_z_voltage = 1e9 per pu^2, i.e. 1e3 per mpu^2)."""
+
+    tso_pcc_rebase: str = "off"  # added 2026-11-20
+    """Hand-over of the parent's interface inputs (2026-11-20, test only).
+    The TS-OFO steps its interface set-point from its own last command
+    (``u(k+1) = u(k) + sigma``).  With a rebase, the PCC entries of
+    ``u(k)`` are replaced before the MIQP by the realised value
+    ``Q_meas - q_itf_sh_offset`` (the TSO-owned tertiary-bank feedforward
+    comes off, so state and CAIR band share one anchor):
+
+    * ``'off'``        -- never (every run before 2026-11-20);
+    * ``'after_hold'`` -- only for the couplers of STSs whose supply hold
+      (:attr:`sts_support_hold_mpu`) is active at this dispatch;
+    * ``'always'``     -- every coupler at every dispatch.
+
+    * ``'droop'``      -- with the interface droop: the droop share in force,
+      (D/n_c)(V_TS,j - anchor_j), is ADDED to the command instead of
+      replacing it by the measured flow, so a request the STS could not
+      realise (the per-transformer CAIR limitation of STS 3) is not eroded.
+      R2 test 2026-11-20: ``'always'`` cuts the STS-3 supply after 120 min.
+
+    Acts on the OFO parent only; the classical RVR of S2 has no per-STS
+    state to re-base."""
+
+    sts_iface_droop_mvar_per_pu: float = 0.0  # added 2026-11-20
+    """Interface droop of each STS (thesis Ch 10 discussion, remedy 3; author
+    2026-11-20, test only) [Mvar per pu, summed over the STS's couplers].
+    Between two parent set-points, the STS-OFO tracks per coupler j
+
+        Q_set,j + (D / n_c) * (V_TS,j - V_TS,j^anchor)
+
+    instead of Q_set,j (load convention: a voltage drop raises the supply).
+    V_TS,j is the measured TS-side (HV) bus voltage of coupler j; the anchor
+    is taken at the first STS step after the parent's dispatch, when the
+    parent's own commands are in the plant, and the term is zero until then.
+    D = 0 is today's interface (Q tracking), D -> infinity voltage control.
+    Use with ``tso_pcc_rebase='always'``, otherwise the parent's next
+    set-point undoes the droop share.  0 = off."""
+
+    sts_iface_droop_scale: str = "uniform"  # added 2026-11-20
+    """How D is split over the STSs: ``'uniform'`` (every STS gets D) or
+    ``'rating'`` (D_m = D * S_m / mean(S), S_m the summed rated power of the
+    STS's IBGs, so the mean over the STSs stays D and each STS's droop is
+    proportional to its IBG fleet, like the IBG droops kappa_i = S_n,i / m)."""
+
+    sts_iface_droop_deadband_pu: float = 0.0  # added 2026-11-20
+    """Dead band of the interface droop on V_TS,j - anchor_j [pu]: the droop
+    acts on sign(dV) * max(|dV| - db, 0).  0 = none."""
+
     def validate_integrator_mode(self) -> None:
         """Fail-fast consistency check for the switched-shunt dispatch mode.
 
@@ -2227,6 +2296,44 @@ class MultiTSOConfig:
             raise ValueError(
                 "sts_coupler_dip_hold_release_headroom must lie in [0, 1], got "
                 f"{self.sts_coupler_dip_hold_release_headroom!r}"
+            )
+        if float(self.sts_support_hold_mpu) < 0.0:
+            raise ValueError(
+                "sts_support_hold_mpu must be >= 0, got "
+                f"{self.sts_support_hold_mpu!r}"
+            )
+        if not float(self.sts_support_hold_g_z) > 0.0:
+            raise ValueError(
+                "sts_support_hold_g_z must be > 0, got "
+                f"{self.sts_support_hold_g_z!r}"
+            )
+        if self.tso_pcc_rebase not in ("off", "after_hold", "always", "droop"):
+            raise ValueError(
+                "tso_pcc_rebase must be 'off', 'after_hold', 'always' or 'droop', got "
+                f"{self.tso_pcc_rebase!r}"
+            )
+        if self.sts_iface_droop_scale not in ("uniform", "rating"):
+            raise ValueError(
+                "sts_iface_droop_scale must be 'uniform' or 'rating', got "
+                f"{self.sts_iface_droop_scale!r}"
+            )
+        if float(self.sts_iface_droop_deadband_pu) < 0.0:
+            raise ValueError(
+                "sts_iface_droop_deadband_pu must be >= 0, got "
+                f"{self.sts_iface_droop_deadband_pu!r}"
+            )
+        if self.tso_pcc_rebase == "droop" and float(self.sts_iface_droop_mvar_per_pu) <= 0.0:
+            raise ValueError(
+                "tso_pcc_rebase='droop' needs sts_iface_droop_mvar_per_pu > 0"
+            )
+        if self.tso_pcc_rebase == "after_hold" and float(self.sts_support_hold_mpu) <= 0.0:
+            raise ValueError(
+                "tso_pcc_rebase='after_hold' needs sts_support_hold_mpu > 0"
+            )
+        if float(self.sts_iface_droop_mvar_per_pu) < 0.0:
+            raise ValueError(
+                "sts_iface_droop_mvar_per_pu must be >= 0, got "
+                f"{self.sts_iface_droop_mvar_per_pu!r}"
             )
         if (not isinstance(self.sts_coupler_hold_after_bank, int)
                 or self.sts_coupler_hold_after_bank < 0):

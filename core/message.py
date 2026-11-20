@@ -218,6 +218,9 @@ class CapabilityMessage:
         q_neutral_mvar: Optional[NDArray[np.float64]] = None,
         q_common_min_mvar: Optional[NDArray[np.float64]] = None,
         q_common_max_mvar: Optional[NDArray[np.float64]] = None,
+        facet_normals: Optional[NDArray[np.float64]] = None,
+        facet_lo_mvar: Optional[NDArray[np.float64]] = None,
+        facet_hi_mvar: Optional[NDArray[np.float64]] = None,
     ) -> None:
         """
         Initialise a CapabilityMessage.
@@ -258,6 +261,16 @@ class CapabilityMessage:
         #: ``None`` if not sent (S2 then reads q_min/q_max).
         self.q_common_min_mvar = q_common_min_mvar
         self.q_common_max_mvar = q_common_max_mvar
+        #: Zonotope CAIR (2026-11-20, ``dso_cair_mode="zonotope"``): the set of
+        #: interface-flow changes the subordinate can realise jointly, in
+        #: half-space form  facet_lo <= N dq <= facet_hi,  with N =
+        #: ``facet_normals`` (n_facets x n_interfaces, columns in the order of
+        #: ``interface_transformer_indices``) and dq the change from the
+        #: present flows [Mvar, load convention at the HV port].  ``None`` if
+        #: not sent (interval CAIR only).
+        self.facet_normals = facet_normals
+        self.facet_lo_mvar = facet_lo_mvar
+        self.facet_hi_mvar = facet_hi_mvar
 
     @property
     def n_interfaces(self) -> int:

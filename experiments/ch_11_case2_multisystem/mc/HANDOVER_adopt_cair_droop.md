@@ -1,3 +1,5 @@
+> **SUPERSEDED (2026-11-20, later the same evening): do not run this handover. Use `HANDOVER_adopt_ci_cair.md` on branch `res/adopt-ci-cair-2026-11-20` (C+I CAIR, gated against the joint box).**
+
 # Handover: overnight reruns of SVR+ (S2) and OFO+ (O3) with the adopted interface (joint box + interface droop)
 
 For the Claude Code session on **e5wimi**, written 2026-11-20 on the laptop. That session plans and starts

@@ -55,3 +55,12 @@ if ref_log != "-":
     ref = pickle.load(open(ref_log, "rb"))
     dq = max(abs(a.dso_trafo_q_actual_mvar[k] - b.dso_trafo_q_actual_mvar[k]) for a, b in zip(log, ref) for k in keys)
     print(f"  max |dQ coupler| vs reference log over {len(log)} records: {dq:.3e} Mvar")
+# C+I / zonotope runs: facets and C+I parameters at the end, TSO facet rows, solve status counts.
+if getattr(r, "dso_cair_facets", None):
+    for s, f in sorted(r.dso_cair_facets.items()):
+        ci = f.get("ci")
+        txt = (f"common [{ci['c_lo']:.1f}, {ci['c_hi']:.1f}] Mvar along g {ci['g']}, individual "
+               f"lo {ci['d_lo']} hi {ci['d_hi']}") if ci else ""
+        print(f"  {s}: {len(f['normals'])} facets {txt}")
+    print("  TSO facet rows:", [getattr(c, "_last_cair_facet_rows", None) for c in state.get("tso_controllers", {}).values()],
+          "| status counts:", {d: getattr(c, "_joint_cair_status_counts", {}) for d, c in dsos.items()})

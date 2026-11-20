@@ -192,7 +192,14 @@ class DSOControllerConfig:
     largest box around the present flows whose corners are all realisable
     by one DER change inside the headroom box
     (:func:`controller.joint_cair.joint_capability_box`), so that every
-    vector of setpoints inside it is realisable to first order."""
+    vector of setpoints inside it is realisable to first order.
+    ``"zonotope"``: the intervals plus the half-space form of the whole
+    jointly realisable set (:func:`controller.joint_cair.zonotope_facets`),
+    which the TSO enforces as extra rows.  ``"common_individual"`` (C+I):
+    one common level along g = S (up - dn) plus one individual change per
+    interface, the largest such set with all corners realisable
+    (:func:`controller.joint_cair.common_individual_set`); the TSO gets the
+    box around it as input bounds and its facets as extra rows."""
 
     qv_saturation_eps_mvar: float = 1.0
     """Tolerance for the active-set saturation detector.  When realized
@@ -647,8 +654,44 @@ class DSOController(BaseOFOController):
                 self._joint_cair_fallbacks = getattr(self, "_joint_cair_fallbacks", 0) + 1
             else:
                 q_interface_min, q_interface_max = jmin, jmax
-        elif self.config.cair_mode != "interval":
-            raise ValueError(f"cair_mode {self.config.cair_mode!r}: 'interval' or 'joint_box'")
+        facets = None
+        ci_info = None
+        if self.config.cair_mode == "common_individual":
+            # C+I CAIR (2026-11-20): one common level along g plus one
+            # individual change per interface (controller/joint_cair.py).  The
+            # TSO gets the box around the set as input bounds and the facets
+            # of the set as extra rows.  A failed solve falls back to the
+            # joint box, then to the interval form (both counted).
+            from controller.joint_cair import common_individual_set, joint_capability_box
+            S_c = np.asarray(dQ_interface_dQ_der[:n_interfaces, :n_der], dtype=np.float64)
+            dn_c = np.asarray(q_der_min[:n_der], dtype=np.float64) - np.asarray(q_der_current[:n_der], dtype=np.float64)
+            up_c = np.asarray(q_der_max[:n_der], dtype=np.float64) - np.asarray(q_der_current[:n_der], dtype=np.float64)
+            cmin, cmax, cfac, ci_info = common_individual_set(S_c, dn_c, up_c)
+            _st = getattr(self, "_joint_cair_status_counts", {})
+            _st[str(ci_info.get("status"))] = _st.get(str(ci_info.get("status")), 0) + 1
+            if ci_info.get("warnings"):
+                _st["with_warning"] = _st.get("with_warning", 0) + 1
+            self._joint_cair_status_counts = _st
+            if cmin is not None:
+                q_interface_min, q_interface_max, facets = cmin, cmax, cfac
+            else:
+                self._joint_cair_fallbacks = getattr(self, "_joint_cair_fallbacks", 0) + 1
+                ci_info = None
+                jmin, jmax, _ = joint_capability_box(S_c, dn_c, up_c)
+                if jmin is not None:
+                    q_interface_min, q_interface_max = jmin, jmax
+        elif self.config.cair_mode == "zonotope":
+            # Zonotope CAIR (2026-11-20): the intervals stay (box bounds, read
+            # also by S2); the message adds the half-space form of the jointly
+            # realisable set, which the TSO enforces as extra rows.
+            from controller.joint_cair import zonotope_facets
+            S_z = np.asarray(dQ_interface_dQ_der[:n_interfaces, :n_der], dtype=np.float64)
+            dn_z = np.asarray(q_der_min[:n_der], dtype=np.float64) - np.asarray(q_der_current[:n_der], dtype=np.float64)
+            up_z = np.asarray(q_der_max[:n_der], dtype=np.float64) - np.asarray(q_der_current[:n_der], dtype=np.float64)
+            facets = zonotope_facets(S_z, dn_z, up_z)
+        elif self.config.cair_mode not in ("interval", "joint_box"):
+            raise ValueError(f"cair_mode {self.config.cair_mode!r}: 'interval', 'joint_box', 'zonotope' "
+                             f"or 'common_individual'")
 
         # Common endpoints (2026-11-20, read by S2 only): the change of the
         # interface flows when ALL converters move together to their upper or
@@ -689,6 +732,13 @@ class DSOController(BaseOFOController):
         # envelope.
         q_neutral = q_iface_now - dQ_interface_dQ_der[:n_interfaces, :n_der] @ (
             np.asarray(q_der_current, dtype=np.float64)[:n_der])
+        # Zonotope facets in absolute form around this measurement (record only).
+        self._last_cair_facets = None if facets is None else dict(
+            normals=facets[0], lo_abs=facets[1] + facets[0] @ q_iface_now,
+            hi_abs=facets[2] + facets[0] @ q_iface_now)
+        if self._last_cair_facets is not None and ci_info is not None:
+            # C+I parameters (deltas from the present flows), record only.
+            self._last_cair_facets["ci"] = {k: ci_info[k] for k in ("g", "c_lo", "c_hi", "d_lo", "d_hi")}
 
         return CapabilityMessage(
             source_controller_id=self.controller_id,
@@ -702,6 +752,9 @@ class DSOController(BaseOFOController):
             q_neutral_mvar=np.asarray(q_neutral, dtype=np.float64),
             q_common_min_mvar=q_common_min,
             q_common_max_mvar=q_common_max,
+            facet_normals=None if facets is None else facets[0],
+            facet_lo_mvar=None if facets is None else facets[1],
+            facet_hi_mvar=None if facets is None else facets[2],
         )
 
     def apply_qw_reset(self, measurement: Measurement) -> None:

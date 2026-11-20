@@ -7,9 +7,10 @@ attained, but at a vertex of the headroom box that also moves the other
 interfaces of the same STS, so a vector of setpoints inside every interval can
 be unreachable (thesis eq:cascade:cair:joint, ch:case3:nominal:interface).
 
-The joint box returned here is the largest box (maximum volume, i.e. maximum
-sum of the logarithms of its half-widths) around the present flows whose 2^n
-corners are each realisable by a DER change inside the headroom box:
+The joint box returned here is the largest box (maximum sum of the logarithms
+of its half-widths, i.e. of the distances from the present flows to its faces)
+around the present flows whose 2^n corners are each realisable by a DER change
+inside the headroom box:
 
     max   sum_i log(hi_i + eps) + log(lo_i + eps)
     s.t.  S x_c = corner_c(hi, lo),  dn <= x_c <= up,  for every corner c,
@@ -94,6 +95,153 @@ def joint_capability_box(
     q_max = SCALE_MVAR * np.maximum(np.asarray(hi.value, dtype=np.float64), 0.0)
     q_min = -SCALE_MVAR * np.maximum(np.asarray(lo.value, dtype=np.float64), 0.0)
     return q_min, q_max, dict(status=str(prob.status), objective=float(prob.value), warnings=warn)
+
+
+def zonotope_facets(
+    S: NDArray[np.float64],
+    dn: NDArray[np.float64],
+    up: NDArray[np.float64],
+    tol: float = 1e-9,
+) -> Tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Half-space form of the realisable set Z = {S x : dn <= x <= up} (zonotope CAIR, 2026-11-20).
+
+    Every facet of a zonotope in R^n is spanned by n-1 of its generators, so
+    each facet normal is the null vector of n-1 columns of S.  Its two offsets
+    follow in closed form (no optimisation):
+
+        lo_k = sum_i min(n_k.s_i dn_i, n_k.s_i up_i),
+        hi_k = sum_i max(n_k.s_i dn_i, n_k.s_i up_i),
+
+    and  dq in Z  <=>  lo <= N dq <= hi.  If the columns span fewer than n
+    dimensions (Z is flat), the normals of the orthogonal complement are added
+    with lo = hi = 0.  Units without headroom are left out.  Returns
+    (N, lo, hi); N is (n_facets, n_if) with unit rows, empty for one interface
+    (the interval is then exact).
+    """
+    S = np.asarray(S, dtype=np.float64)
+    n_if = S.shape[0]
+    dn = np.minimum(np.asarray(dn, dtype=np.float64), 0.0)
+    up = np.maximum(np.asarray(up, dtype=np.float64), 0.0)
+    keep = ((up - dn) > 1e-6) & (np.linalg.norm(S, axis=0) > tol)
+    G, dn, up = S[:, keep], dn[keep], up[keep]
+    empty = (np.zeros((0, n_if)), np.zeros(0), np.zeros(0))
+    if n_if <= 1:
+        return empty
+    normals = []
+    if G.shape[1] > 0:
+        u, s, _ = np.linalg.svd(G, full_matrices=True)
+        rank = int(np.sum(s > tol * max(1.0, float(s[0]))))
+        normals.extend(u[:, rank:].T)                          # complement of the column span (flat set)
+        if rank == n_if:
+            for comb in itertools.combinations(range(G.shape[1]), n_if - 1):
+                _, sc, vtc = np.linalg.svd(G[:, comb].T, full_matrices=True)
+                if np.sum(sc > tol * max(1.0, float(sc[0]))) == n_if - 1:
+                    normals.append(vtc[-1])
+    else:
+        normals.extend(np.eye(n_if))                           # no headroom at all: Z is the point dq = 0
+    if not normals:
+        return empty
+    N = np.array(normals, dtype=np.float64)
+    N /= np.linalg.norm(N, axis=1, keepdims=True)
+    lead = np.argmax(np.abs(N) > 1e-9, axis=1)                  # sign convention: first non-zero entry > 0
+    N *= np.sign(N[np.arange(len(N)), lead])[:, None]
+    N = np.unique(np.round(N, 10), axis=0)
+    P = N @ G
+    lo = np.minimum(P * dn, P * up).sum(axis=1)
+    hi = np.maximum(P * dn, P * up).sum(axis=1)
+    return N, lo, hi
+
+
+def common_individual_set(
+    S: NDArray[np.float64],
+    dn: NDArray[np.float64],
+    up: NDArray[np.float64],
+    eps: float = EPS_MVAR,
+):
+    """Common + individual (C+I) capability of an STS (2026-11-20).
+
+    The declared set is  dq = c g + d  with one common level c in
+    [c_lo, c_hi] along the common direction g and one individual change d_i
+    in [d_lo_i, d_hi_i] per interface.  It is the largest such set (maximum
+    sum of the logarithms of all half-widths, the common ones counting like
+    the individual ones) whose 2^(n+1) corners are each realisable by a DER
+    change inside the headroom box:
+
+        max   sum_i log(hi_i + eps) + log(lo_i + eps) + log(ch + eps) + log(cl + eps)
+        s.t.  S x_k = corner_k(hi, lo, ch, cl),  dn <= x_k <= up,  for every corner k.
+
+    The realisable set is convex, so every point of the C+I set is realisable
+    (first order, same model as the interval form).  The common direction
+    moves every unit by the same share of its range: g = S (up - dn),
+    scaled so that |sum_i g_i| = 1 (c is then the summed flow change in
+    Mvar when g has one sign).  Without a common direction (g = 0) the
+    programme is the joint box.
+
+    Returns
+    -------
+    q_min, q_max : (n_if,) the box around the C+I set (input bounds of the TS).
+    facets : (N, lo, hi) half-space form of the C+I set, lo <= N dq <= hi
+        (``zonotope_facets`` of the generators [I, g]).
+    info : status, objective, g, c_lo, c_hi, d_lo, d_hi.
+    All None (and info["status"]) if the solve fails.
+    """
+    import cvxpy as cp
+
+    S = np.asarray(S, dtype=np.float64)
+    n_if = S.shape[0]
+    dn = np.minimum(np.asarray(dn, dtype=np.float64), 0.0)
+    up = np.maximum(np.asarray(up, dtype=np.float64), 0.0)
+    keep = (up - dn) > 1e-6
+    S, dn_s, up_s = S[:, keep], dn[keep] / SCALE_MVAR, up[keep] / SCALE_MVAR
+    eps_s = eps / SCALE_MVAR
+    n_der = S.shape[1]
+    if n_if == 0 or n_der == 0:
+        z = np.zeros(n_if)
+        return z, z.copy(), zonotope_facets(np.zeros((n_if, 0)), np.zeros(0), np.zeros(0)), dict(status="trivial")
+    g = S @ (up_s - dn_s)
+    gsum = abs(float(np.sum(g)))
+    if gsum < 1e-9 or np.linalg.norm(g) < 1e-9:
+        g = np.zeros(n_if)
+    else:
+        g = g / gsum
+
+    hi = cp.Variable(n_if, nonneg=True)
+    lo = cp.Variable(n_if, nonneg=True)
+    ch = cp.Variable(nonneg=True)
+    cl = cp.Variable(nonneg=True)
+    cons = []
+    for bits in itertools.product((0, 1), repeat=n_if + 1):
+        x = cp.Variable(n_der)
+        d_corner = cp.hstack([hi[i] if bits[i] else -lo[i] for i in range(n_if)])
+        c_corner = ch if bits[-1] else -cl
+        cons += [S @ x == d_corner + c_corner * g, x >= dn_s, x <= up_s]
+    obj = cp.sum(cp.log(hi + eps_s)) + cp.sum(cp.log(lo + eps_s))
+    if np.any(g != 0.0):
+        obj = obj + cp.log(ch + eps_s) + cp.log(cl + eps_s)
+    else:
+        cons += [ch == 0, cl == 0]
+    prob = cp.Problem(cp.Maximize(obj), cons)
+    import warnings
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            prob.solve(solver=cp.CLARABEL)
+        except Exception as exc:  # noqa: BLE001 -- reported, the caller falls back
+            return None, None, None, dict(status=f"error: {type(exc).__name__}: {exc}")
+    warn = "; ".join(str(w.message)[:120] for w in caught)
+    if prob.status not in ("optimal", "optimal_inaccurate") or hi.value is None:
+        return None, None, None, dict(status=str(prob.status), warnings=warn)
+    d_hi = SCALE_MVAR * np.maximum(np.asarray(hi.value, dtype=np.float64), 0.0)
+    d_lo = -SCALE_MVAR * np.maximum(np.asarray(lo.value, dtype=np.float64), 0.0)
+    c_hi = SCALE_MVAR * max(float(ch.value), 0.0)
+    c_lo = -SCALE_MVAR * max(float(cl.value), 0.0)
+    q_min = d_lo + np.minimum(c_lo * g, c_hi * g)
+    q_max = d_hi + np.maximum(c_lo * g, c_hi * g)
+    facets = zonotope_facets(np.hstack([np.eye(n_if), g.reshape(-1, 1)]),
+                             np.r_[d_lo, c_lo], np.r_[d_hi, c_hi])
+    info = dict(status=str(prob.status), objective=float(prob.value), warnings=warn,
+                g=g, c_lo=c_lo, c_hi=c_hi, d_lo=d_lo, d_hi=d_hi)
+    return q_min, q_max, facets, info
 
 
 def interval_box(

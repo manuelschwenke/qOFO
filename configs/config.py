@@ -2406,7 +2406,13 @@ class MultiTSOConfig:
     """Capability declared by every STS controller (2026-11-20, experiment):
     ``"interval"`` (thesis CAIR, one interval per coupling transformer) or
     ``"joint_box"`` (largest jointly realisable box of the same linear model,
-    ``controller/joint_cair.py``).  Passed to ``DSOControllerConfig.cair_mode``."""
+    ``controller/joint_cair.py``) or ``"zonotope"`` (the intervals plus the
+    facets of the whole jointly realisable set, enforced by the TSO as extra
+    soft rows, ``TSOControllerConfig.cair_facet_g_z``) or
+    ``"common_individual"`` (C+I: one common level plus one individual
+    change per interface, all corners realisable; its box as input bounds
+    and its facets as extra soft rows).  Passed to
+    ``DSOControllerConfig.cair_mode``."""
 
     tso_pcc_capability_on_output: bool = False
     """If True, apply DSO-reported PCC capability bounds to the physical

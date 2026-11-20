@@ -5613,6 +5613,14 @@ def _run_multi_tso_dso_impl(
                                            for _ct in cap_msg.interface_transformer_indices])
                         cap_msg.q_common_min_mvar = np.asarray(cap_msg.q_common_min_mvar, dtype=np.float64) - _off_v
                         cap_msg.q_common_max_mvar = np.asarray(cap_msg.q_common_max_mvar, dtype=np.float64) - _off_v
+                    # Zonotope CAIR (2026-11-20): the same shift for the facets,
+                    # N (u + off - q_now) in [lo, hi]  <=>  N (u - q_now) in [lo - N off, hi - N off].
+                    if getattr(cap_msg, "facet_normals", None) is not None:
+                        _offv = np.array([q_itf_sh_offset.get(int(_ct), 0.0)
+                                          for _ct in cap_msg.interface_transformer_indices])
+                        _Nf = np.asarray(cap_msg.facet_normals, dtype=np.float64)
+                        cap_msg.facet_lo_mvar = np.asarray(cap_msg.facet_lo_mvar, dtype=np.float64) - _Nf @ _offv
+                        cap_msg.facet_hi_mvar = np.asarray(cap_msg.facet_hi_mvar, dtype=np.float64) - _Nf @ _offv
                 # Deliver to the responsible TSO controller.
                 target_tso = next(
                     ctrl for ctrl in tso_controllers.values()

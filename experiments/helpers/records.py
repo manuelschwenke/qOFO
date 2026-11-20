@@ -307,6 +307,11 @@ class MultiTSOIterationRecord:
     # 2026-11-20); equal to the two fields above under "interval".
     dso_trafo_q_cap_interval_min_mvar: Dict[str, float] = field(default_factory=dict)
     dso_trafo_q_cap_interval_max_mvar: Dict[str, float] = field(default_factory=dict)
+    # Zonotope CAIR (dso_cair_mode="zonotope", 2026-11-20): per STS, the facets of
+    # its jointly realisable set in absolute form, {"normals": [[...]],
+    # "lo_abs": [...], "hi_abs": [...]}, lo_abs <= N Q_iface <= hi_abs (Mvar,
+    # columns in the STS's interface order); empty otherwise.
+    dso_cair_facets: Dict[str, Any] = field(default_factory=dict)
 
     # Explicit grouping metadata for fail-fast plotting
     dso_trafo_group:      Dict[str, str] = field(default_factory=dict)

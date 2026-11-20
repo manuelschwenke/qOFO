@@ -888,6 +888,16 @@ def _record_dso_group_and_transformer_data(
                 if int_min is not None and k < len(int_min):
                     rec.dso_trafo_q_cap_interval_min_mvar[trafo_key] = float(int_min[k])
                     rec.dso_trafo_q_cap_interval_max_mvar[trafo_key] = float(int_max[k])
+                fac = getattr(dso_ctrl, "_last_cair_facets", None)
+                if fac is not None and k == 0:
+                    rec.dso_cair_facets[dso_id] = {
+                        "normals": np.round(fac["normals"], 8).tolist(),
+                        "lo_abs": [float(x) for x in fac["lo_abs"]],
+                        "hi_abs": [float(x) for x in fac["hi_abs"]]}
+                    if "ci" in fac:
+                        rec.dso_cair_facets[dso_id]["ci"] = {
+                            k: (np.asarray(x, dtype=float).round(6).tolist() if np.ndim(x) else float(x))
+                            for k, x in fac["ci"].items()}
 
             if trafo_idx in net.res_trafo3w.index:
                 rec.dso_trafo_q_actual_mvar[trafo_key] = float(

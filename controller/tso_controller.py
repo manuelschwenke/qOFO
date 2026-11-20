@@ -222,6 +222,12 @@ class TSOControllerConfig:
     False (legacy), the same bound is enforced as a hard input bound
     on the control Q_PCC,set."""
 
+    cair_facet_g_z: float = 1e6
+    """Slack weight of the zonotope-CAIR rows (2026-11-20): one soft row per
+    facet of the jointly realisable set an STS reports
+    (``CapabilityMessage.facet_normals``), over that STS's Q_PCC,set
+    inputs.  Unused when no message carries facets."""
+
     # ── Explicit reactive-reserve penalisation (optional, togglable) ────────
     g_res_sg: float = 0.0
     """Explicit reserve-penalisation weight for transmission-connected
@@ -516,6 +522,10 @@ class TSOController(BaseOFOController):
         # before any DSO has reported its capability.
         self.pcc_capability_min_mvar = np.full(n_pcc, -1E6)
         self.pcc_capability_max_mvar = np.full(n_pcc, +1E6)
+        #: Zonotope CAIR (2026-11-20): per source STS, (local PCC indices,
+        #: normals, lo, hi) of the last message that carried facets.
+        self._cair_facets: Dict[str, Tuple[NDArray[np.int64], NDArray[np.float64],
+                                           NDArray[np.float64], NDArray[np.float64]]] = {}
 
         # Cache for the sensitivity matrix
         self._H_cache: Optional[NDArray[np.float64]] = None
@@ -630,6 +640,54 @@ class TSOController(BaseOFOController):
             msg_idx = msg_idx_candidates[0]
             self.pcc_capability_min_mvar[i] = message.q_min_mvar[msg_idx]
             self.pcc_capability_max_mvar[i] = message.q_max_mvar[msg_idx]
+
+        # Zonotope CAIR (2026-11-20): keep the facets, mapped to the local PCC
+        # ordering; interfaces this TSO does not parent are dropped (their
+        # column must then be zero in every kept facet, else the facet is not
+        # this TSO's to enforce and the message is refused).
+        N = getattr(message, "facet_normals", None)
+        if N is None:
+            self._cair_facets.pop(message.source_controller_id, None)
+            return
+        N = np.asarray(N, dtype=np.float64)
+        local = np.full(len(message.interface_transformer_indices), -1, dtype=np.int64)
+        for k, t in enumerate(message.interface_transformer_indices):
+            hit = np.where(np.asarray(self.config.pcc_trafo_indices) == int(t))[0]
+            if len(hit):
+                local[k] = int(hit[0])
+        if np.any(local < 0):
+            raise ValueError(f"facets of {message.source_controller_id} cover interfaces "
+                             f"this TSO does not parent: {message.interface_transformer_indices}")
+        self._cair_facets[message.source_controller_id] = (
+            local, N, np.asarray(message.facet_lo_mvar, dtype=np.float64),
+            np.asarray(message.facet_hi_mvar, dtype=np.float64))
+
+    def _extra_output_rows(self, measurement, H, y_current):
+        """Zonotope-CAIR rows (2026-11-20): for every STS whose message carried
+        facets, one soft row  n_k . Q_PCC,set  per facet, with the limits
+        n_k . q_now + [lo_k, hi_k]  (q_now: this TSO's measured interface
+        flows, the anchor of the interval bounds as well).  The runner has
+        already shifted lo, hi by the shunt feedforward, as it does the
+        interval deltas.  ``None`` without facets (the problem is unchanged)."""
+        if not self._cair_facets or self._u_current is None:
+            return None
+        mapping = self.config.der_mapping
+        n_der = mapping.n_der if mapping is not None else len(self.config.der_indices)
+        q_now = np.asarray(self._extract_trafo_reactive_power(measurement), dtype=np.float64)
+        n_u = len(self._u_current)
+        rows, ys, los, his = [], [], [], []
+        for local, N, lo, hi in self._cair_facets.values():
+            cols = n_der + local
+            h = np.zeros((len(N), n_u))
+            h[:, cols] = N
+            rows.append(h)
+            ys.append(N @ self._u_current[cols])
+            los.append(N @ q_now[local] + lo)
+            his.append(N @ q_now[local] + hi)
+        h = np.vstack(rows)
+        self._last_cair_facet_rows = len(h)
+        return (h, np.concatenate(ys), np.concatenate(los), np.concatenate(his),
+                np.full(len(h), float(self.config.cair_facet_g_z)))
 
     def transfer_pcc_request_to_shunt(self, interface_indices, delta_q_mvar) -> None:
         """Transfer a bank contribution out of the delegated STS request.

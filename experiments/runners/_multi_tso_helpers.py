@@ -898,6 +898,8 @@ def _record_dso_group_and_transformer_data(
                         rec.dso_cair_facets[dso_id]["ci"] = {
                             k: (np.asarray(x, dtype=float).round(6).tolist() if np.ndim(x) else float(x))
                             for k, x in fac["ci"].items()}
+                    if "opf" in fac:            # dso_cair_mode="opf_ci" (2026-11-21): OPF status, runtime, linear set
+                        rec.dso_cair_facets[dso_id]["opf"] = fac["opf"]
 
             if trafo_idx in net.res_trafo3w.index:
                 rec.dso_trafo_q_actual_mvar[trafo_key] = float(

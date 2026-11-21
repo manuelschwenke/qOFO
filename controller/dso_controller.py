@@ -656,7 +656,9 @@ class DSOController(BaseOFOController):
                 q_interface_min, q_interface_max = jmin, jmax
         facets = None
         ci_info = None
-        if self.config.cair_mode == "common_individual":
+        if self.config.cair_mode in ("common_individual", "opf_ci"):
+            # "opf_ci" (2026-11-21): the same linear C+I here; at the TSO's dispatch steps the runner re-sizes the
+            # set by an AC-OPF of the plant STS (controller/opf_cair.py) and keeps this one if that fails.
             # C+I CAIR (2026-11-20): one common level along g plus one
             # individual change per interface (controller/joint_cair.py).  The
             # TSO gets the box around the set as input bounds and the facets
@@ -667,6 +669,11 @@ class DSOController(BaseOFOController):
             dn_c = np.asarray(q_der_min[:n_der], dtype=np.float64) - np.asarray(q_der_current[:n_der], dtype=np.float64)
             up_c = np.asarray(q_der_max[:n_der], dtype=np.float64) - np.asarray(q_der_current[:n_der], dtype=np.float64)
             cmin, cmax, cfac, ci_info = common_individual_set(S_c, dn_c, up_c)
+            # inputs of the OPF reference (opf_ci): the IBGs and their absolute bounds of this call
+            self._last_cair_inputs = dict(
+                der_indices=np.asarray(self.actuator_bounds.der_indices[:n_der], dtype=np.int64),
+                q_min=np.asarray(q_der_min[:n_der], dtype=np.float64).copy(),
+                q_max=np.asarray(q_der_max[:n_der], dtype=np.float64).copy())
             _st = getattr(self, "_joint_cair_status_counts", {})
             _st[str(ci_info.get("status"))] = _st.get(str(ci_info.get("status")), 0) + 1
             if ci_info.get("warnings"):
@@ -690,8 +697,8 @@ class DSOController(BaseOFOController):
             up_z = np.asarray(q_der_max[:n_der], dtype=np.float64) - np.asarray(q_der_current[:n_der], dtype=np.float64)
             facets = zonotope_facets(S_z, dn_z, up_z)
         elif self.config.cair_mode not in ("interval", "joint_box"):
-            raise ValueError(f"cair_mode {self.config.cair_mode!r}: 'interval', 'joint_box', 'zonotope' "
-                             f"or 'common_individual'")
+            raise ValueError(f"cair_mode {self.config.cair_mode!r}: 'interval', 'joint_box', 'zonotope', "
+                             f"'common_individual' or 'opf_ci'")
 
         # Common endpoints (2026-11-20, read by S2 only): the change of the
         # interface flows when ALL converters move together to their upper or

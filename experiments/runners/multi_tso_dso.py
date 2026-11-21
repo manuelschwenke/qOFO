@@ -5573,6 +5573,44 @@ def _run_multi_tso_dso_impl(
                     target_controller_id=tso_id,
                     measurement=meas_dso,
                 )
+                # ── OPF reference of the C+I declaration (2026-11-21) ─────────
+                # dso_cair_mode="opf_ci": at the TSO's dispatch steps the C+I set
+                # (same common direction, same IBG bounds) is re-sized by an AC-OPF
+                # of the PLANT STS at the present state (oracle reference,
+                # controller/opf_cair.py).  If it fails, the linear C+I stays
+                # (counted).  Before the shunt shift below, which applies to both.
+                if config.dso_cair_mode == "opf_ci" and run_tso:
+                    from controller.opf_cair import opf_ci_declaration
+                    _ins = getattr(dso_ctrl, "_last_cair_inputs", None)
+                    _fac = getattr(dso_ctrl, "_last_cair_facets", None)
+                    _opf = dict(ok=False, status="no linear C+I to resize")
+                    if _ins is not None and _fac is not None and "ci" in _fac:
+                        _opf = opf_ci_declaration(
+                            net, hv_info_map[dso_id], g=_fac["ci"]["g"],
+                            der_indices=_ins["der_indices"], q_min=_ins["q_min"], q_max=_ins["q_max"],
+                            band=(float(dso_ctrl.config.v_min_pu), float(dso_ctrl.config.v_max_pu)),
+                            accept=bool(getattr(config, "opf_cair_accept", False)))
+                    _cnt = getattr(dso_ctrl, "_opf_cair_counts", {})
+                    _cnt["ok" if _opf.get("ok") else "fallback"] = _cnt.get("ok" if _opf.get("ok") else "fallback", 0) + 1
+                    dso_ctrl._opf_cair_counts = _cnt
+                    _rec_opf = {k: (np.asarray(v, dtype=float).round(6).tolist() if np.ndim(v) else v)
+                                for k, v in _opf.items() if k not in ("facets", "q_min", "q_max")}
+                    if _fac is not None and "ci" in _fac:
+                        _rec_opf["lin"] = {k: _fac["ci"][k] for k in ("c_lo", "c_hi", "d_lo", "d_hi")}
+                    if _opf.get("ok"):
+                        _N, _flo, _fhi = _opf["facets"]
+                        cap_msg.q_min_mvar = np.asarray(_opf["q_min"], dtype=np.float64)
+                        cap_msg.q_max_mvar = np.asarray(_opf["q_max"], dtype=np.float64)
+                        cap_msg.facet_normals, cap_msg.facet_lo_mvar, cap_msg.facet_hi_mvar = _N, _flo, _fhi
+                        _qn = (np.asarray(meas_dso.interface_q_hv_side_mvar, dtype=np.float64)
+                               if meas_dso.interface_q_hv_side_mvar is not None else np.zeros(len(_opf["q_min"])))
+                        dso_ctrl._last_capability_q_iface_min_mvar = _qn + cap_msg.q_min_mvar
+                        dso_ctrl._last_capability_q_iface_max_mvar = _qn + cap_msg.q_max_mvar
+                        dso_ctrl._last_cair_facets = dict(
+                            normals=_N, lo_abs=_flo + _N @ _qn, hi_abs=_fhi + _N @ _qn,
+                            ci={k: _opf[k] for k in ("g", "c_lo", "c_hi", "d_lo", "d_hi")})
+                    if dso_ctrl._last_cair_facets is not None:
+                        dso_ctrl._last_cair_facets["opf"] = _rec_opf
                 # ── Switched-shunt feedforward: shift the capability band ─────
                 # PAIRED WITH the ``q_adj`` block in the TSO setpoint dispatch
                 # below — keep the two together, they must move as one.

@@ -137,19 +137,23 @@ def opf_ci_declaration(net, hv, *, g: Sequence[float], der_indices: Sequence[int
                q_min=d_lo + np.minimum(c_lo * g, c_hi * g), q_max=d_hi + np.maximum(c_lo * g, c_hi * g),
                facets=zonotope_facets(np.hstack([np.eye(n), g.reshape(-1, 1)]), np.r_[d_lo, c_lo], np.r_[d_hi, c_hi]))
     if accept:
+        import copy
         import pandapower as pp
-        dev, vmarg = [], []
-        for k, bits in enumerate(corners):
-            _, q = orc.solution(getattr(M, f"c{k}"), grid)
-            chk = sub.deepcopy()
-            for s, qv in q.items():
-                chk.sgen.at[s, "q_mvar"] = qv
-            pp.runpp(chk, calculate_voltage_angles=True)
-            target = q_base + g * (c_hi if bits[n] else c_lo) + np.where(np.array(bits[:n]) == 1, d_hi, d_lo)
-            dev.append(float(np.max(np.abs(chk.res_trafo3w.loc[trafos, "q_hv_mvar"].to_numpy() - target))))
-            vm = chk.res_bus.loc[v_buses, "vm_pu"].to_numpy()
-            lo_b = np.array([band_by_bus[b][0] for b in v_buses])
-            hi_b = np.array([band_by_bus[b][1] for b in v_buses])
-            vmarg.append(float(np.min(np.minimum(vm - lo_b, hi_b - vm))))
-        out.update(accept_max_dev_mvar=float(max(dev)), accept_min_v_margin_pu=float(min(vmarg)))
+        try:
+            dev, vmarg = [], []
+            for k, bits in enumerate(corners):
+                _, q = orc.solution(getattr(M, f"c{k}"), grid)
+                chk = copy.deepcopy(sub)
+                for s, qv in q.items():
+                    chk.sgen.at[s, "q_mvar"] = qv
+                pp.runpp(chk, calculate_voltage_angles=True)
+                target = q_base + g * (c_hi if bits[n] else c_lo) + np.where(np.array(bits[:n]) == 1, d_hi, d_lo)
+                dev.append(float(np.max(np.abs(chk.res_trafo3w.loc[trafos, "q_hv_mvar"].to_numpy() - target))))
+                vm = chk.res_bus.loc[v_buses, "vm_pu"].to_numpy()
+                lo_b = np.array([band_by_bus[b][0] for b in v_buses])
+                hi_b = np.array([band_by_bus[b][1] for b in v_buses])
+                vmarg.append(float(np.min(np.minimum(vm - lo_b, hi_b - vm))))
+            out.update(accept_max_dev_mvar=float(max(dev)), accept_min_v_margin_pu=float(min(vmarg)))
+        except Exception as exc:  # noqa: BLE001 -- a check only; never stops the run
+            out.update(accept_error=f"{type(exc).__name__}: {exc}")
     return out

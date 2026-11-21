@@ -201,6 +201,14 @@ class DSOControllerConfig:
     (:func:`controller.joint_cair.common_individual_set`); the TSO gets the
     box around it as input bounds and its facets as extra rows."""
 
+    cair_voltage_rows: bool = False
+    """Add linearised voltage rows to every corner of the joint box / C+I
+    programme (2026-11-21, experiment): each corner step must keep the
+    observed bus voltages inside ``[v_min_pu, v_max_pu]`` to first order
+    (open-loop dV/dQ_DER rows of H, measured voltages).  Linear in the corner
+    steps, so the declared set stays inside the realisable set, now cut by
+    the voltage band.  No effect under ``interval`` and ``zonotope``."""
+
     qv_saturation_eps_mvar: float = 1.0
     """Tolerance for the active-set saturation detector.  When realized
     Q is within this tolerance of either capability rail, the
@@ -367,6 +375,8 @@ class DSOController(BaseOFOController):
         self._H_iface_der_open_bus: Optional[NDArray[np.float64]] = None
         self._H_iface_der_unique_buses: Optional[List[int]] = None
         self._H_iface_der_to_unique: Optional[List[int]] = None
+        # Open-loop dV_obs/dQ_DER bus block, same snapshot (CAIR voltage rows).
+        self._H_v_der_open_bus: Optional[NDArray[np.float64]] = None
 
         # Cached bus-level w-shift closed-loop transform
         # ``T' = (I + diag(K)·S_VQ)^{-1}`` and the corresponding unique
@@ -537,6 +547,37 @@ class DSOController(BaseOFOController):
             # in self.sensitivities.net is preserved — no pp.runpp call.
             self.invalidate_sensitivity_cache()
 
+    def _cair_voltage_rows(self, measurement: Measurement, n_der: int):
+        """Voltage rows of the CAIR programme (2026-11-21, ``cair_voltage_rows``).
+
+        Returns ``(Hv, dv_dn, dv_up)``: the open-loop dV/dQ_DER rows of the
+        observed buses expanded to per-DER columns (same expansion as the
+        interface rows), and the margins from the measured voltages to the
+        STS band ``[v_min_pu, v_max_pu]``.  None if the snapshot is missing.
+        """
+        Hv_bus = getattr(self, "_H_v_der_open_bus", None)
+        obs = getattr(self, "_H_v_obs_buses", None)
+        if Hv_bus is None or not obs:
+            return None
+        mapping = self.config.der_mapping
+        if mapping is not None:
+            Hv = Hv_bus @ mapping.E
+        elif self._H_iface_der_to_unique is not None:
+            Hv = Hv_bus[:, self._H_iface_der_to_unique]
+        else:
+            return None
+        Hv = np.asarray(Hv[:, :n_der], dtype=np.float64)
+        bus_pos = {int(b): i for i, b in enumerate(measurement.bus_indices)}
+        rows, v = [], []
+        for r, b in enumerate(obs):
+            if b in bus_pos:
+                rows.append(r)
+                v.append(float(measurement.voltage_magnitudes_pu[bus_pos[b]]))
+        if not rows:
+            return None
+        v = np.asarray(v)
+        return Hv[rows], self.config.v_min_pu - v, self.config.v_max_pu - v
+
     def generate_capability_message(
         self,
         target_controller_id: str,
@@ -638,12 +679,15 @@ class DSOController(BaseOFOController):
         # is kept for the record; a failed solve falls back to it (counted).
         self._last_capability_interval_min_delta = q_interface_min.copy()
         self._last_capability_interval_max_delta = q_interface_max.copy()
+        vrows = self._cair_voltage_rows(measurement, n_der) if self.config.cair_voltage_rows else None
         if self.config.cair_mode == "joint_box":
             from controller.joint_cair import joint_capability_box
             S_j = np.asarray(dQ_interface_dQ_der[:n_interfaces, :n_der], dtype=np.float64)
             dn_j = np.asarray(q_der_min[:n_der], dtype=np.float64) - np.asarray(q_der_current[:n_der], dtype=np.float64)
             up_j = np.asarray(q_der_max[:n_der], dtype=np.float64) - np.asarray(q_der_current[:n_der], dtype=np.float64)
-            jmin, jmax, jinfo = joint_capability_box(S_j, dn_j, up_j)
+            jmin, jmax, jinfo = joint_capability_box(S_j, dn_j, up_j, vrows=vrows)
+            if jinfo.get("v_active"):
+                self._cair_vrows_active_count = getattr(self, "_cair_vrows_active_count", 0) + 1
             self._last_joint_cair_status = jinfo.get("status")
             _st = getattr(self, "_joint_cair_status_counts", {})
             _st[str(jinfo.get("status"))] = _st.get(str(jinfo.get("status")), 0) + 1
@@ -666,7 +710,9 @@ class DSOController(BaseOFOController):
             S_c = np.asarray(dQ_interface_dQ_der[:n_interfaces, :n_der], dtype=np.float64)
             dn_c = np.asarray(q_der_min[:n_der], dtype=np.float64) - np.asarray(q_der_current[:n_der], dtype=np.float64)
             up_c = np.asarray(q_der_max[:n_der], dtype=np.float64) - np.asarray(q_der_current[:n_der], dtype=np.float64)
-            cmin, cmax, cfac, ci_info = common_individual_set(S_c, dn_c, up_c)
+            cmin, cmax, cfac, ci_info = common_individual_set(S_c, dn_c, up_c, vrows=vrows)
+            if ci_info.get("v_active"):
+                self._cair_vrows_active_count = getattr(self, "_cair_vrows_active_count", 0) + 1
             _st = getattr(self, "_joint_cair_status_counts", {})
             _st[str(ci_info.get("status"))] = _st.get(str(ci_info.get("status")), 0) + 1
             if ci_info.get("warnings"):
@@ -677,7 +723,7 @@ class DSOController(BaseOFOController):
             else:
                 self._joint_cair_fallbacks = getattr(self, "_joint_cair_fallbacks", 0) + 1
                 ci_info = None
-                jmin, jmax, _ = joint_capability_box(S_c, dn_c, up_c)
+                jmin, jmax, _ = joint_capability_box(S_c, dn_c, up_c, vrows=vrows)
                 if jmin is not None:
                     q_interface_min, q_interface_max = jmin, jmax
         elif self.config.cair_mode == "zonotope":
@@ -738,7 +784,8 @@ class DSOController(BaseOFOController):
             hi_abs=facets[2] + facets[0] @ q_iface_now)
         if self._last_cair_facets is not None and ci_info is not None:
             # C+I parameters (deltas from the present flows), record only.
-            self._last_cair_facets["ci"] = {k: ci_info[k] for k in ("g", "c_lo", "c_hi", "d_lo", "d_hi")}
+            self._last_cair_facets["ci"] = {k: ci_info[k] for k in ("g", "c_lo", "c_hi", "d_lo", "d_hi", "v_active")
+                                            if k in ci_info}
 
         return CapabilityMessage(
             source_controller_id=self.controller_id,
@@ -1587,6 +1634,15 @@ class DSOController(BaseOFOController):
             self._H_iface_der_open_bus = H[:n_iface_local, :n_b_local].copy()
         else:
             self._H_iface_der_open_bus = None
+        # Voltage rows follow the interface rows: [ Q_interface | V_obs | ... ],
+        # one row per observed bus of the builder's mapping (PV/slack buses
+        # are dropped there), so the measured voltages are read in that order.
+        self._H_v_obs_buses = [int(b) for b in (mappings or {}).get("obs_buses", [])]
+        n_v_local = len(self._H_v_obs_buses)
+        if n_v_local > 0 and n_b_local > 0:
+            self._H_v_der_open_bus = H[n_iface_local:n_iface_local + n_v_local, :n_b_local].copy()
+        else:
+            self._H_v_der_open_bus = None
         self._H_iface_der_unique_buses = list(unique_buses)
         self._H_iface_der_to_unique = list(der_to_unique)
 
@@ -1810,6 +1866,7 @@ class DSOController(BaseOFOController):
         self._H_iface_der_open_bus = None
         self._H_iface_der_unique_buses = None
         self._H_iface_der_to_unique = None
+        self._H_v_der_open_bus = None
         self._T_prime_cache = None
         self._T_prime_unique_buses = None
         self._T_prime_K_diag = None

@@ -36,11 +36,50 @@ EPS_MVAR = 0.1
 SCALE_MVAR = 100.0
 
 
+def _voltage_rows(vrows, keep):
+    """Linearised voltage rows of the corner steps (2026-11-21, optional).
+
+    ``vrows = (Hv, dv_dn, dv_up)``: ``Hv`` (n_v, n_der) open-loop dV/dQ_DER in
+    pu/Mvar, ``dv_dn <= 0 <= dv_up`` the margins from the measured voltages to
+    the STS band [pu].  Every corner step x (in SCALE_MVAR units) must keep
+    ``dv_dn <= Hv x <= dv_up``.  The rows are linear in x, so the corner
+    argument (box/C+I set inside the realisable set) still holds, now for the
+    realisable set cut by the voltage band.  The margins are clipped so that
+    x = 0 stays feasible (a bus already outside the band may not be pushed
+    further out, but the programme stays feasible).  Returns
+    (Hv_scaled, dv_dn, dv_up) restricted to the kept units, or None.
+    """
+    if vrows is None:
+        return None
+    Hv, dv_dn, dv_up = vrows
+    Hv = np.asarray(Hv, dtype=np.float64)
+    if Hv.size == 0:
+        return None
+    return (Hv[:, keep] * SCALE_MVAR,
+            np.minimum(np.asarray(dv_dn, dtype=np.float64), 0.0),
+            np.maximum(np.asarray(dv_up, dtype=np.float64), 0.0))
+
+
+def _v_active(xs, V, tol=1e-6):
+    """Number of voltage rows that are tight at the solution (over all corners)."""
+    if V is None:
+        return 0
+    Hv, lo, hi = V
+    n = 0
+    for x in xs:
+        if x.value is None:
+            continue
+        y = Hv @ np.asarray(x.value)
+        n += int(np.sum(y <= lo + tol) + np.sum(y >= hi - tol))
+    return n
+
+
 def joint_capability_box(
     S: NDArray[np.float64],
     dn: NDArray[np.float64],
     up: NDArray[np.float64],
     eps: float = EPS_MVAR,
+    vrows=None,
 ) -> Tuple[NDArray[np.float64], NDArray[np.float64], Dict[str, object]]:
     """Joint box of the interface flows.
 
@@ -50,6 +89,8 @@ def joint_capability_box(
     dn, up : (n_der,) DER headroom below and above the present output [Mvar]
         (clipped here so that dn <= 0 <= up).
     eps : offset in the logarithms [Mvar].
+    vrows : optional (Hv, dv_dn, dv_up), linearised voltage rows added to
+        every corner (see ``_voltage_rows``).
 
     Returns
     -------
@@ -68,6 +109,7 @@ def joint_capability_box(
     keep = (up - dn) > 1e-6
     S, dn, up = S[:, keep] , dn[keep] / SCALE_MVAR, up[keep] / SCALE_MVAR
     eps = eps / SCALE_MVAR
+    V = _voltage_rows(vrows, keep)
     n_der = S.shape[1]
     if n_if == 0 or n_der == 0:
         z = np.zeros(n_if)
@@ -76,10 +118,14 @@ def joint_capability_box(
     hi = cp.Variable(n_if, nonneg=True)
     lo = cp.Variable(n_if, nonneg=True)
     cons = []
+    xs = []
     for bits in itertools.product((0, 1), repeat=n_if):
         x = cp.Variable(n_der)
+        xs.append(x)
         corner = cp.hstack([hi[i] if bits[i] else -lo[i] for i in range(n_if)])
         cons += [S @ x == corner, x >= dn, x <= up]
+        if V is not None:
+            cons += [V[0] @ x >= V[1], V[0] @ x <= V[2]]
     obj = cp.Maximize(cp.sum(cp.log(hi + eps)) + cp.sum(cp.log(lo + eps)))
     prob = cp.Problem(obj, cons)
     import warnings
@@ -94,7 +140,8 @@ def joint_capability_box(
         return None, None, dict(status=str(prob.status), objective=None, warnings=warn)
     q_max = SCALE_MVAR * np.maximum(np.asarray(hi.value, dtype=np.float64), 0.0)
     q_min = -SCALE_MVAR * np.maximum(np.asarray(lo.value, dtype=np.float64), 0.0)
-    return q_min, q_max, dict(status=str(prob.status), objective=float(prob.value), warnings=warn)
+    return q_min, q_max, dict(status=str(prob.status), objective=float(prob.value), warnings=warn,
+                              v_active=_v_active(xs, V))
 
 
 def zonotope_facets(
@@ -157,8 +204,12 @@ def common_individual_set(
     dn: NDArray[np.float64],
     up: NDArray[np.float64],
     eps: float = EPS_MVAR,
+    vrows=None,
 ):
     """Common + individual (C+I) capability of an STS (2026-11-20).
+
+    ``vrows`` (optional, 2026-11-21): (Hv, dv_dn, dv_up), linearised voltage
+    rows added to every corner (see ``_voltage_rows``).
 
     The declared set is  dq = c g + d  with one common level c in
     [c_lo, c_hi] along the common direction g and one individual change d_i
@@ -194,6 +245,7 @@ def common_individual_set(
     keep = (up - dn) > 1e-6
     S, dn_s, up_s = S[:, keep], dn[keep] / SCALE_MVAR, up[keep] / SCALE_MVAR
     eps_s = eps / SCALE_MVAR
+    V = _voltage_rows(vrows, keep)
     n_der = S.shape[1]
     if n_if == 0 or n_der == 0:
         z = np.zeros(n_if)
@@ -210,11 +262,15 @@ def common_individual_set(
     ch = cp.Variable(nonneg=True)
     cl = cp.Variable(nonneg=True)
     cons = []
+    xs = []
     for bits in itertools.product((0, 1), repeat=n_if + 1):
         x = cp.Variable(n_der)
+        xs.append(x)
         d_corner = cp.hstack([hi[i] if bits[i] else -lo[i] for i in range(n_if)])
         c_corner = ch if bits[-1] else -cl
         cons += [S @ x == d_corner + c_corner * g, x >= dn_s, x <= up_s]
+        if V is not None:
+            cons += [V[0] @ x >= V[1], V[0] @ x <= V[2]]
     obj = cp.sum(cp.log(hi + eps_s)) + cp.sum(cp.log(lo + eps_s))
     if np.any(g != 0.0):
         obj = obj + cp.log(ch + eps_s) + cp.log(cl + eps_s)
@@ -240,7 +296,8 @@ def common_individual_set(
     facets = zonotope_facets(np.hstack([np.eye(n_if), g.reshape(-1, 1)]),
                              np.r_[d_lo, c_lo], np.r_[d_hi, c_hi])
     info = dict(status=str(prob.status), objective=float(prob.value), warnings=warn,
-                g=g, c_lo=c_lo, c_hi=c_hi, d_lo=d_lo, d_hi=d_hi)
+                g=g, c_lo=c_lo, c_hi=c_hi, d_lo=d_lo, d_hi=d_hi,
+                v_active=float(_v_active(xs, V)))
     return q_min, q_max, facets, info
 
 

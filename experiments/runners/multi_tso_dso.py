@@ -1701,6 +1701,7 @@ def _run_multi_tso_dso_impl(
             v_min_pu=config.dso_v_min_pu,
             v_max_pu=config.dso_v_max_pu,
             cair_mode=config.dso_cair_mode,
+            cair_voltage_rows=config.dso_cair_voltage_rows,
         )
 
         dso_s_rated = np.array(

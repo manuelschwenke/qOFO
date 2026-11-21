@@ -2414,6 +2414,11 @@ class MultiTSOConfig:
     and its facets as extra soft rows).  Passed to
     ``DSOControllerConfig.cair_mode``."""
 
+    dso_cair_voltage_rows: bool = False
+    """Linearised voltage rows (STS band ``dso_v_min_pu``..``dso_v_max_pu``)
+    in every corner of the joint box / C+I programme (2026-11-21, experiment).
+    Passed to ``DSOControllerConfig.cair_voltage_rows``."""
+
     tso_pcc_capability_on_output: bool = False
     """If True, apply DSO-reported PCC capability bounds to the physical
     ``Q_PCC`` output (so a shunt switch is counted against DSO

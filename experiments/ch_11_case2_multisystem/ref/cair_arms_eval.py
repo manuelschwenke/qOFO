@@ -54,14 +54,14 @@ def per_dispatch(log, s):
 
 
 def opf_stats(log, s):
-    st, rt, ratio = [], [], []
+    st, rt, ratio, pre = [], [], [], []
     for r in log:
-        if not r.tso_active:
-            continue
+        # the OPF runs at the step before each dispatch (the message the TSO reads at the dispatch)
         f = (r.dso_cair_facets or {}).get(s) or {}
         o = f.get("opf")
         if o is None:
             continue
+        pre.append((r.step + 1) % STEPS_PER_TS == 0)
         st.append(bool(o.get("ok")))
         if o.get("runtime_s") is not None:
             rt.append(float(o["runtime_s"]))
@@ -72,7 +72,8 @@ def opf_stats(log, s):
             ratio.append(w_opf / w_lin if w_lin > 0 else np.nan)
     if not st:
         return None
-    return dict(n=len(st), ok=int(np.sum(st)), rt_med=float(np.median(rt)) if rt else np.nan,
+    return dict(n=len(st), ok=int(np.sum(st)), pre_dispatch=int(np.sum(pre)),
+                rt_med=float(np.median(rt)) if rt else np.nan,
                 rt_max=float(np.max(rt)) if rt else np.nan,
                 width_ratio_med=float(np.nanmedian(ratio)) if ratio else np.nan,
                 width_ratio_q05=float(np.nanpercentile(ratio, 5)) if ratio else np.nan,
@@ -117,7 +118,7 @@ def main():
             print(f"\n== OPF reference ({label}): status, runtime, size against the linear C+I at the same dispatch")
             for s, v in stats.items():
                 if v is not None:
-                    print(f"  {s}: ok {v['ok']}/{v['n']}, runtime median {v['rt_med']:.2f} s (max {v['rt_max']:.2f}); "
+                    print(f"  {s}: ok {v['ok']}/{v['n']} (at the step before a dispatch: {v['pre_dispatch']}), runtime median {v['rt_med']:.2f} s (max {v['rt_max']:.2f}); "
                           f"summed half-widths OPF / linear: median {v['width_ratio_med']:.2f} "
                           f"(5-95 % {v['width_ratio_q05']:.2f}-{v['width_ratio_q95']:.2f})")
 

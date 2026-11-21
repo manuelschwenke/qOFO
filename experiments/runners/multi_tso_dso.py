@@ -5574,12 +5574,18 @@ def _run_multi_tso_dso_impl(
                     measurement=meas_dso,
                 )
                 # ── OPF reference of the C+I declaration (2026-11-21) ─────────
-                # dso_cair_mode="opf_ci": at the TSO's dispatch steps the C+I set
-                # (same common direction, same IBG bounds) is re-sized by an AC-OPF
-                # of the PLANT STS at the present state (oracle reference,
-                # controller/opf_cair.py).  If it fails, the linear C+I stays
-                # (counted).  Before the shunt shift below, which applies to both.
-                if config.dso_cair_mode == "opf_ci" and run_tso:
+                # dso_cair_mode="opf_ci": the C+I set (same common direction, same
+                # IBG bounds) is re-sized by an AC-OPF of the PLANT STS at the
+                # present state (oracle reference, controller/opf_cair.py).  If it
+                # fails, the linear C+I stays (counted).  Before the shunt shift
+                # below, which applies to both.
+                # TIMING (fixed 2026-11-21): the TSO solves BEFORE this DSO block,
+                # so a dispatch reads the message of the PREVIOUS step.  The OPF
+                # therefore runs at the step before each dispatch, not at the
+                # dispatch step (where it was overwritten by eight linear messages
+                # before the next dispatch: run 0005 equalled C+I exactly).
+                if (config.dso_cair_mode == "opf_ci"
+                        and _is_period_hit(time_s + float(config.dt_s), config.tso_period_s)):
                     from controller.opf_cair import opf_ci_declaration
                     _ins = getattr(dso_ctrl, "_last_cair_inputs", None)
                     _fac = getattr(dso_ctrl, "_last_cair_facets", None)

@@ -129,6 +129,10 @@ VARIANTS: Dict[str, Dict[str, Any]] = {
 #: better argument, but if it does not work, take a lower lambda").
 VARIANTS["Msel"] = dict(VARIANTS["M"])
 VARIANTS["M090"] = dict(VARIANTS["M"])
+#: Mcpl: M with the owner rule extended to the couplers (test 2026-11-22): a coupler
+#: step costs M as much, relative to its voltage effect, as it costs its STS-OFO
+#: (``central_coupler_g_w_rule="owner"``); M keeps g_w_dso_oltc x kappa_all.
+VARIANTS["Mcpl"] = dict(VARIANTS["M"], central_coupler_g_w_rule="owner")
 
 #: Registered variants that must not enter a run of record yet.
 NOT_READY: Dict[str, str] = {}
@@ -164,6 +168,7 @@ STEP_ALLOWED: Dict[Tuple[str, str], set] = {
     # The two loop-gain rules for the centralised reference.
     ("M", "Msel"): set(),
     ("M", "M090"): {"central_lambda_target"},
+    ("M", "Mcpl"): {"central_coupler_g_w_rule"},
 }
 
 
@@ -189,7 +194,7 @@ def resolved(name: str, minutes: int, events: Iterable[Any] = (),
                        f"valid: {sorted(VARIANTS)}")
     cfg = base_config(minutes, events, noise_seed)
     cfg = dataclasses.replace(cfg, **VARIANTS[name])
-    if name in ("M", "Msel", "M090"):
+    if name in ("M", "Msel", "M090", "Mcpl"):
         # M weights the STS buses with M_STS_G_V_FACTOR times the STS-OFOs'
         # weight (the paramset's dso_g_v), not with the dataclass default 2e4,
         # which was ~9x the selected value.  Its continuous TS block and joint

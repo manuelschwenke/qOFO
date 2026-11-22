@@ -1504,6 +1504,15 @@ class MultiTSOConfig:
     costs the central controller as much, relative to its voltage effect, as
     its owner in the cascade (author decision 2026-11-10, rule C2)."""
 
+    central_coupler_g_w_rule: str = "kappa"
+    """``g_w`` of the 3W coupler taps of the central controller: ``"kappa"``
+    ``g_w_dso_oltc`` times the scope's kappa (as since 2026-11-10);
+    ``"owner"`` the owner rule of ``central_switch_g_w_rule`` with the
+    STS-OFO as the owner, at its own voltage weight ``dso_g_v`` (test
+    2026-11-22: with ``central_dso_g_v = 0.25 dso_g_v`` the ``"kappa"``
+    couplers cost the central controller ~4-5x more per unit of STS voltage
+    effect than their STS-OFO, and it moves none)."""
+
     central_ts_discrete_cooldown: Optional[int] = None
     """Lock, in central steps, of a transmission tap or bank after it moved
     (default: the global ``int_cooldown``).  ``int_cooldown x N_inner`` gives

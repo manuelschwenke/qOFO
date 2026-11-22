@@ -1513,6 +1513,19 @@ class MultiTSOConfig:
     couplers cost the central controller ~4-5x more per unit of STS voltage
     effect than their STS-OFO, and it moves none)."""
 
+    central_coupler_dip_hold: bool = False
+    """Coupler hold after a sudden voltage dip for the central controller
+    (author 2026-11-22): the rule of the STS-OFOs
+    (``sts_coupler_dip_hold_mpu`` / ``_steps`` / ``_release_v_margin_pu`` /
+    ``_release_headroom``) applied per STS to the central controller's
+    coupler columns.  Trigger on the mean measured TS-side voltage of the
+    STS's couplers against the previous central step; release when a
+    measured voltage of that STS leaves the STS controllers' band
+    (``dso_v_min_pu`` .. ``dso_v_max_pu``, minus the margin) or the upward
+    reactive headroom of that STS's IBGs falls below the share.  Acts only
+    when ``sts_coupler_dip_hold_mpu > 0``.  False = no hold, as in every
+    central run before 2026-11-22."""
+
     central_ts_discrete_cooldown: Optional[int] = None
     """Lock, in central steps, of a transmission tap or bank after it moved
     (default: the global ``int_cooldown``).  ``int_cooldown x N_inner`` gives

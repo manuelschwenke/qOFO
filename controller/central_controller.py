@@ -210,6 +210,35 @@ class CentralOFOController(TSOController):
         start = self.n_controls - len(cfg.oltc_trafo3w_indices) - n_sh - n_ol
         return list(range(start, start + n_ol + n_sh))
 
+    def hold_couplers(self, trafo3w_indices, n_iterations: int) -> List[int]:
+        """Hold the coupler taps of ``trafo3w_indices`` at their present
+        position for the next ``n_iterations`` calls of :meth:`step`.
+
+        The central counterpart of :meth:`BaseOFOController.hold_oltcs` for
+        the couplers of one STS (coupler dip hold, 2026-11-22): the same
+        iteration lock, a longer running lock is kept.  Transmission taps,
+        banks and continuous actuators are not affected.  Returns the
+        control indices held.
+        """
+        if self._u_current is None:
+            raise RuntimeError(
+                "Controller not initialised. Call initialise() first."
+            )
+        if n_iterations <= 0:
+            return []
+        want = {int(t) for t in trafo3w_indices}
+        c3w = list(self.config.oltc_trafo3w_indices)
+        start = self.n_controls - len(c3w)
+        until = self.iteration + int(n_iterations)
+        held = []
+        for k, t in enumerate(c3w):
+            if int(t) in want:
+                idx = start + k
+                self._int_lock_until[idx] = max(
+                    self._int_lock_until.get(idx, until), until)
+                held.append(idx)
+        return held
+
     def step(self, measurement, sim_time_s=None):
         """One central OFO step; transmission devices keep the TS timescale.
 

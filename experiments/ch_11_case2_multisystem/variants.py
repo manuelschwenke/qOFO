@@ -77,6 +77,10 @@ Weights of M since 2026-11-10 (author; screen and evaluation in the daily log
   4-5.5x the STS-OFO's price, and M moved none (R2/R3 test runs
   ``ref/_cen_cpl_20261122``: e_v 9.37 -> 8.59 / 6.33 -> 6.18 mpu).  The old
   coupler weighting is variant ``Mkap``;
+* since 2026-11-22 (author: "yes, add dip hold") the coupler hold after a
+  sudden voltage dip of the STS-OFOs (``central_coupler_dip_hold``, same
+  trigger, length and release as :data:`DIP_HOLD_MPU` / :data:`DIP_HOLD_STEPS`),
+  so that the couplers keep the cascade's rate limits;
 * the STS voltage weight :data:`M_STS_G_V_FACTOR` (tuned on R2, held fixed in
   every other scenario).  The TS : STS weight ratio has no counterpart in the
   cascade, whose TS and STS voltage weights are selected in different layers.
@@ -128,7 +132,8 @@ VARIANTS: Dict[str, Dict[str, Any]] = {
               local_sensitivities_tso=False, local_sensitivities_dso=False,
               central_period_s=None, central_lambda_rule="continuous",
               central_kappa_scope="blocks", central_switch_g_w_rule="owner",
-              central_coupler_g_w_rule="owner", **_O_STS_LABELS),
+              central_coupler_g_w_rule="owner", central_coupler_dip_hold=True,
+              **_O_STS_LABELS),
 }
 #: Msel: run 0026 (E2) under this name, when M was capped at 0.90 and Msel at the
 #: selected design's lambda_max_B; since 12:15 that day M is the latter, so Msel = M.
@@ -137,10 +142,12 @@ VARIANTS: Dict[str, Dict[str, Any]] = {
 #: better argument, but if it does not work, take a lower lambda").
 VARIANTS["Msel"] = dict(VARIANTS["M"])
 VARIANTS["M090"] = dict(VARIANTS["M"])
-#: Mkap: M as before 2026-11-22, couplers at g_w_dso_oltc x kappa_all (the CEN runs of
-#: record up to then).  Mcpl: the name of the 2026-11-22 test runs, now equal to M.
-VARIANTS["Mkap"] = dict(VARIANTS["M"], central_coupler_g_w_rule="kappa")
-VARIANTS["Mcpl"] = dict(VARIANTS["M"])
+#: Mkap: M as before 2026-11-22, couplers at g_w_dso_oltc x kappa_all and no coupler dip
+#: hold (the CEN runs of record up to then).  Mcpl: the 2026-11-22 test runs, coupler
+#: owner rule without the dip hold.
+VARIANTS["Mkap"] = dict(VARIANTS["M"], central_coupler_g_w_rule="kappa",
+                        central_coupler_dip_hold=False)
+VARIANTS["Mcpl"] = dict(VARIANTS["M"], central_coupler_dip_hold=False)
 
 #: Registered variants that must not enter a run of record yet.
 NOT_READY: Dict[str, str] = {}
@@ -172,12 +179,13 @@ STEP_ALLOWED: Dict[Tuple[str, str], set] = {
                   "central_dso_g_v", "central_lambda_target",
                   "central_lambda_rule", "central_ts_discrete_cooldown",
                   "central_kappa_scope", "central_lambda_target_sts",
-                  "central_switch_g_w_rule", "central_coupler_g_w_rule"},
+                  "central_switch_g_w_rule", "central_coupler_g_w_rule",
+                  "central_coupler_dip_hold"},
     # The two loop-gain rules for the centralised reference.
     ("M", "Msel"): set(),
     ("M", "M090"): {"central_lambda_target"},
-    ("M", "Mkap"): {"central_coupler_g_w_rule"},
-    ("M", "Mcpl"): set(),
+    ("M", "Mkap"): {"central_coupler_g_w_rule", "central_coupler_dip_hold"},
+    ("M", "Mcpl"): {"central_coupler_dip_hold"},
 }
 
 

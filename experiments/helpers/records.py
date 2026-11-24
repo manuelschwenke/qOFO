@@ -404,6 +404,10 @@ class MultiTSOIterationRecord:
     """Sum over the couplers of the set-point the STS-OFO tracked at this
     step under the interface droop (``sts_iface_droop_mvar_per_pu``,
     2026-11-20) [Mvar]; the parent's set-point stays in ``dso_q_set_mvar``."""
+    dso_trafo_q_set_eff_mvar: Dict[str, float] = field(default_factory=dict)
+    """Per coupler (key ``"{dso_id}|trafo_{t}"`` as ``dso_trafo_q_set_mvar``),
+    the set-point the STS-OFO tracked at this step under the interface droop
+    [Mvar]; sums to ``dso_q_set_eff_mvar``. Logging only (2026-11-24)."""
     tso_pcc_rebase_mvar: Dict[int, float] = field(default_factory=dict)
     """Per coupler (trafo3w index), the shift of the parent's interface input
     by the rebase at this dispatch, realised minus commanded [Mvar]

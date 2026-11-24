@@ -5567,6 +5567,14 @@ def _run_multi_tso_dso_impl(
                     dso_ctrl.q_setpoint_mvar = _drp_base[dso_id] + _drp_off
                     rec.dso_q_set_eff_mvar[dso_id] = float(
                         np.sum(dso_ctrl.q_setpoint_mvar))
+                    # Per coupler, logging only (2026-11-24): the tracked
+                    # set-point of each coupling transformer.
+                    for _k_eff, _t_eff in enumerate(
+                            dso_ctrl.config.interface_trafo_indices):
+                        rec.dso_trafo_q_set_eff_mvar[
+                            f"{dso_id}|trafo_{int(_t_eff)}"] = float(
+                            np.asarray(dso_ctrl.q_setpoint_mvar,
+                                       dtype=np.float64)[_k_eff])
 
                 # --- Capability message: DSO → TSO (must precede TSO solve) ----------
                 tso_id = dso_to_tso_id[dso_id]

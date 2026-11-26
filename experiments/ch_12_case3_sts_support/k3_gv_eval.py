@@ -203,12 +203,295 @@ def report(run: Path, rows: List[Dict[str, Any]]) -> str:
     return "\n".join(L) + "\n"
 
 
+# =============================================================================
+#  Stage G (handover sections 1, 8, 9)
+# =============================================================================
+
+H2_TOL_MVAR = 0.2            # dose-response: e_q_end may not fall by more than this as c grows
+H2_MATCH_ABS = 0.5           # |e_sim - e_pred| <= max(0.5, 0.2 e_pred)
+H2_MATCH_REL = 0.2
+H3_REDUCTION_MVAR = 1.0
+FAIL_OUTCOMES = ("solver_failure", "non_convergent", "abort")
+TRADE_CASES = (("ref", "E1+", 0.9), ("dist_far", "E2T2-", 0.9), ("split_conc", "E2T3-", 0.9))
+
+
+def _f(x) -> Optional[float]:
+    try:
+        return None if x in (None, "", "None") else float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def load_grid(run: Path) -> List[Dict[str, Any]]:
+    with open(run / "k3_gv.csv", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    for r in rows:
+        for k in ("c", "fraction", "e_q_end", "requested", "f_v", "f_v_settle", "df_v", "v_margin_min",
+                  "slack_max", "tap_ops", "n_active", "realised_fraction", "off_axis_mvar"):
+            r[k] = _f(r[k])
+        # slack of the output limits over the last 30 min, and the number of steps with slack
+        # (large E1+ requests start with z = 1 for 1-10 steps, as in run 0012)
+        p = run / "ts" / f"{r['key']}.csv"
+        if p.exists():
+            ts = _ts(run, r["key"])
+            z = np.nan_to_num(ts["z_slack"], nan=0.0)
+            r["slack_term"] = float(np.max(z[ts["t_s"] >= ts["t_s"][-1] - 1800.0]))
+            r["n_slack_steps"] = int(np.sum(z > 1e-3))
+        else:
+            r["slack_term"], r["n_slack_steps"] = None, None
+    return rows
+
+
+def _case(r) -> tuple:
+    return (r["variant"], r["direction"], r["fraction"], r["taps"])
+
+
+def _spearman(a: Sequence[float], b: Sequence[float]) -> Optional[float]:
+    from scipy.stats import spearmanr
+    if len(a) < 3:
+        return None
+    return float(spearmanr(a, b).statistic)
+
+
+def grid_eval(run: Path, ref_run: Optional[Path]) -> Dict[str, Any]:
+    rows = load_grid(run)
+    by = {(_case(r), r["c"]): r for r in rows}
+    out: Dict[str, Any] = dict(n_runs=len(rows))
+    # --- run health (stop rule: solver failures in > 2 % of runs)
+    oc: Dict[str, int] = {}
+    for r in rows:
+        oc[r["outcome"]] = oc.get(r["outcome"], 0) + 1
+    n_fail = sum(oc.get(k, 0) for k in FAIL_OUTCOMES)
+    out["outcomes"] = oc
+    out["failures"] = dict(n=n_fail, share=n_fail / max(len(rows), 1),
+                           stop=bool(n_fail / max(len(rows), 1) > 0.02))
+    # --- reproduction of 0012 (c = 1, same keys)
+    if ref_run is not None and (ref_run / "runs").is_dir():
+        diffs = []
+        for r in rows:
+            if r["c"] != 1.0:
+                continue
+            f = ref_run / "runs" / f"{r['variant']}__{r['taps']}__{r['direction']}__{r['fraction']:.2f}.json"
+            if f.exists():
+                m = json.loads(f.read_text("utf-8"))["metrics"]
+                if "e_q_end" in m and r["e_q_end"] is not None:
+                    diffs.append(abs(r["e_q_end"] - m["e_q_end"]))
+        out["repro_0012"] = dict(n=len(diffs), max_abs_diff=max(diffs, default=None),
+                                 n_exact=sum(1 for d in diffs if d < 1e-9))
+    cases = sorted({_case(r) for r in rows})
+    cs = sorted({r["c"] for r in rows})
+    # --- H-GV2 dose-response
+    viol_pairs, viol_cases, n_pairs = [], set(), 0
+    for cse in cases:
+        seq = [by.get((cse, c)) for c in cs]
+        for a, b in zip(seq, seq[1:]):
+            if a is None or b is None or a["e_q_end"] is None or b["e_q_end"] is None:
+                continue
+            n_pairs += 1
+            if b["e_q_end"] < a["e_q_end"] - H2_TOL_MVAR:
+                viol_pairs.append(dict(case=list(cse), c_from=a["c"], c_to=b["c"], e_from=a["e_q_end"],
+                                       e_to=b["e_q_end"], drop=a["e_q_end"] - b["e_q_end"]))
+                viol_cases.add(cse)
+    out["h_gv2_monotone"] = dict(n_pairs=n_pairs, n_violations=len(viol_pairs), n_cases=len(cases),
+                                 n_cases_violating=len(viol_cases),
+                                 by_taps={t: sum(1 for v in viol_pairs if v["case"][3] == t) for t in g.GRID_TAPS},
+                                 violations=viol_pairs)
+    # --- H-GV2 stationary point (taps held), if static.json exists
+    st_path = run / "static.json"
+    if st_path.exists():
+        st = json.loads(st_path.read_text("utf-8"))
+        pred = {x["key"]: x for x in st["rows"]}
+        pairs = []
+        for r in rows:
+            p = pred.get(r["key"])
+            if p is None or r["e_q_end"] is None:
+                continue
+            ok = abs(r["e_q_end"] - p["e_pred"]) <= max(H2_MATCH_ABS, H2_MATCH_REL * p["e_pred"])
+            pairs.append(dict(key=r["key"], c=r["c"], e_sim=r["e_q_end"], e_pred=p["e_pred"], ok=ok,
+                              fv_sim=r["f_v"], fv_pred=p["fv_pred"]))
+        per_c = {}
+        for c in cs:
+            pc = [p for p in pairs if p["c"] == c]
+            per_c[str(c)] = dict(n=len(pc), share_ok=(sum(p["ok"] for p in pc) / len(pc) if pc else None),
+                                 spearman=_spearman([p["e_sim"] for p in pc], [p["e_pred"] for p in pc]))
+        out["h_gv2_static"] = dict(validation_passed=st["passed"], n=len(pairs),
+                                   share_ok=(sum(p["ok"] for p in pairs) / len(pairs) if pairs else None),
+                                   spearman=_spearman([p["e_sim"] for p in pairs], [p["e_pred"] for p in pairs]),
+                                   per_c=per_c, pairs=pairs)
+    # --- H-GV3 limits: requests with a limit active at c = 1 (all grid fractions <= 0.9)
+    h3 = {}
+    for taps in g.GRID_TAPS:
+        sel = [cse for cse in cases if cse[3] == taps and (cse, 1.0) in by and (cse, 0.0) in by
+               and by[(cse, 1.0)]["n_active"] and by[(cse, 1.0)]["fraction"] <= 0.9]
+        ch = [by[(cse, 0.0)]["e_q_end"] - by[(cse, 1.0)]["e_q_end"] for cse in sel]
+        h3[taps] = dict(n=len(sel), median_change=(float(np.median(ch)) if ch else None),
+                        n_reduced_gt_1=sum(1 for x in ch if x < -H3_REDUCTION_MVAR),
+                        n_tracked_c0=sum(1 for cse in sel if by[(cse, 0.0)]["e_q_end"] <= TOL_TRACK),
+                        n_short_c1=sum(1 for cse in sel if by[(cse, 1.0)]["e_q_end"] > TOL_TRACK),
+                        n_short_c1_tracked_c0=sum(1 for cse in sel if by[(cse, 1.0)]["e_q_end"] > TOL_TRACK
+                                                  and by[(cse, 0.0)]["e_q_end"] <= TOL_TRACK))
+    out["h_gv3"] = h3
+    # --- objective-class shortfalls at c = 1 and their fate at c = 0 (the H-GV1 question on the grid)
+    h1g = {}
+    for taps in g.GRID_TAPS:
+        sel = [cse for cse in cases if cse[3] == taps and (cse, 1.0) in by
+               and by[(cse, 1.0)]["shortfall_class"] == "objective"]
+        h1g[taps] = dict(n_objective_c1=len(sel),
+                         n_tracked_c0=sum(1 for cse in sel if (cse, 0.0) in by
+                                          and by[(cse, 0.0)]["e_q_end"] <= TOL_TRACK),
+                         e_c1=[by[(cse, 1.0)]["e_q_end"] for cse in sel],
+                         e_c0=[by[(cse, 0.0)]["e_q_end"] if (cse, 0.0) in by else None for cse in sel],
+                         cases=[list(cse) for cse in sel])
+    out["objective_class"] = h1g
+    # --- class counts per (c, taps)
+    out["classes"] = {f"{c:g}|{t}": {k: sum(1 for r in rows if r["c"] == c and r["taps"] == t
+                                         and (r["shortfall_class"] or "tracked/none") == k)
+                                    for k in ("objective", "saturation", "tracked/none")}
+                      for c in cs for t in g.GRID_TAPS}
+    # --- H-GV4 price per c (and taps)
+    h4 = {}
+    for c in cs:
+        for t in g.GRID_TAPS:
+            sel = [r for r in rows if r["c"] == c and r["taps"] == t and r["df_v"] is not None]
+            if not sel:
+                continue
+            dfv = np.array([1e3 * r["df_v"] for r in sel])
+            vm = np.array([1e3 * r["v_margin_min"] for r in sel])
+            h4[f"{c:g}|{t}"] = dict(n=len(sel), df_v_med_e3pu=float(np.median(dfv)),
+                                    df_v_q25=float(np.percentile(dfv, 25)), df_v_q75=float(np.percentile(dfv, 75)),
+                                    df_v_max=float(dfv.max()), v_margin_min_e3pu=float(vm.min()),
+                                    v_margin_med_e3pu=float(np.median(vm)), n_margin_neg=int(np.sum(vm < 0)),
+                                    slack_max=float(max(r["slack_max"] or 0.0 for r in sel)),
+                                    slack_term_max=float(max(r["slack_term"] or 0.0 for r in sel)),
+                                    n_runs_slack=int(sum(1 for r in sel if (r["n_slack_steps"] or 0) > 0)),
+                                    n_slack_steps_max=int(max(r["n_slack_steps"] or 0 for r in sel)),
+                                    tap_ops_sum=int(sum(r["tap_ops"] or 0 for r in sel)),
+                                    tap_ops_max=int(max(r["tap_ops"] or 0 for r in sel)),
+                                    e_med=float(np.median([r["e_q_end"] for r in sel])))
+    out["h_gv4"] = h4
+    return out
+
+
+TOL_TRACK = 1.0
+
+
+def write_grid_dat(run: Path, ev: Dict[str, Any]) -> List[Path]:
+    rows = load_grid(run)
+    out = run / "tikz"
+    out.mkdir(exist_ok=True)
+    paths = []
+    # gv_resid.dat
+    p = out / "gv_resid.dat"
+    with open(p, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("group c taps e_med e_q25 e_q75 n\n")
+        for grp, variants, kind in (("E1", ("ref",), "E1"), ("E2", ("dist_far", "split_conc"), "E2")):
+            for c in g.GRID_C:
+                for t in ("held", "enabled"):
+                    e = [r["e_q_end"] for r in rows if r["variant"] in variants and r["kind"] == kind
+                         and r["c"] == c and r["taps"] == t and abs(r["fraction"] - 0.9) < 1e-9
+                         and r["e_q_end"] is not None]
+                    if e:
+                        fh.write(f"{grp} {c:g} {t} {np.median(e):.4f} {np.percentile(e, 25):.4f} "
+                                 f"{np.percentile(e, 75):.4f} {len(e)}\n")
+    paths.append(p)
+    # gv_trade_<case>.dat (wide: held and enabled columns)
+    for v, d, f in TRADE_CASES:
+        name = f"{v}_{d.replace('+', 'p').replace('-', 'm')}_{f:.1f}"
+        p = out / f"gv_trade_{name}.dat"
+        cols = ("e_q_end", "e_share", "df_v_e3pu", "v_margin_min_e3pu")
+        with open(p, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("c " + " ".join(f"{k}_{t}" for t in ("held", "enabled") for k in cols) + "\n")
+            for c in g.GRID_C:
+                vals = []
+                for t in ("held", "enabled"):
+                    r = next((x for x in rows if x["variant"] == v and x["direction"] == d
+                              and abs(x["fraction"] - f) < 1e-9 and x["taps"] == t and x["c"] == c), None)
+                    if r is None or r["e_q_end"] is None:
+                        vals += ["nan"] * 4
+                    else:
+                        vals += [f"{r['e_q_end']:.4f}", f"{r['e_q_end'] / abs(r['requested']):.4f}",
+                                 f"{1e3 * r['df_v']:.4f}", f"{1e3 * r['v_margin_min']:.4f}"]
+                fh.write(f"{c:g} " + " ".join(vals) + "\n")
+        paths.append(p)
+    # gv_pred.dat only if the static validation passed
+    st = ev.get("h_gv2_static")
+    if st and st["validation_passed"]:
+        p = out / "gv_pred.dat"
+        with open(p, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("case c e_sim e_pred\n")
+            for x in st["pairs"]:
+                case = x["key"].replace("__held", "").replace("+", "p").replace("-", "m")
+                fh.write(f"{case} {x['c']:g} {x['e_sim']:.4f} {x['e_pred']:.4f}\n")
+        paths.append(p)
+    return paths
+
+
+def grid_report(run: Path, ev: Dict[str, Any]) -> str:
+    L = [f"K3-GV Stage G evaluation, run {run.name}", "",
+         f"runs {ev['n_runs']}; outcomes {ev['outcomes']}",
+         f"failures (solver/PF/abort): {ev['failures']['n']} = {100 * ev['failures']['share']:.2f} % "
+         f"({'STOP: > 2 %' if ev['failures']['stop'] else 'below the 2 % stop rule'})"]
+    if "repro_0012" in ev:
+        r = ev["repro_0012"]
+        L.append(f"reproduction of 0012 at c = 1 (same keys): {r['n']} requests, {r['n_exact']} exact, "
+                 f"max |diff| {r['max_abs_diff']}")
+    L += ["", "--- class counts per (c | taps)"]
+    for k, v in ev["classes"].items():
+        L.append(f"  {k:12s} {v}")
+    L += ["", "--- objective-class shortfalls at c = 1 and their e_q_end at c = 0 (H-GV1 on the grid)"]
+    for t, v in ev["objective_class"].items():
+        L.append(f"  {t:8s} n {v['n_objective_c1']}, tracked at c = 0: {v['n_tracked_c0']}")
+        for cse, a, b in zip(v["cases"], v["e_c1"], v["e_c0"]):
+            L.append(f"      {cse[0]} {cse[1]} {cse[2]}: {a:.2f} -> {b if b is None else round(b, 2)}")
+    m = ev["h_gv2_monotone"]
+    L += ["", f"--- H-GV2 dose-response: e_q_end non-decreasing in c (tolerance {H2_TOL_MVAR} Mvar)",
+          f"  {m['n_violations']} violations in {m['n_pairs']} adjacent pairs; {m['n_cases_violating']} of "
+          f"{m['n_cases']} (request, taps) cases; by taps {m['by_taps']}"]
+    for v in m["violations"]:
+        L.append(f"    {v['case']}: c {v['c_from']:g} -> {v['c_to']:g}: {v['e_from']:.2f} -> {v['e_to']:.2f} "
+                 f"(drop {v['drop']:.2f})")
+    if "h_gv2_static" in ev:
+        s = ev["h_gv2_static"]
+        L += ["", "--- H-GV2 stationary point (taps held), |e_sim - e_pred| <= max(0.5, 0.2 e_pred)",
+              f"  static validation {'PASSED' if s['validation_passed'] else 'FAILED (gv_pred.dat skipped)'}",
+              f"  all: n {s['n']}, share ok {s['share_ok']:.3f}, Spearman {s['spearman']}"]
+        for c, v in s["per_c"].items():
+            L.append(f"  c {c}: n {v['n']}, share ok {v['share_ok']}, Spearman {v['spearman']}")
+    L += ["", "--- H-GV3 limits: requests with a limit active at c = 1 (f <= 0.9): e_q_end(c=0) - e_q_end(c=1)"]
+    for t, v in ev["h_gv3"].items():
+        L.append(f"  {t:8s} n {v['n']}, median change {v['median_change']}, reductions > 1 Mvar "
+                 f"{v['n_reduced_gt_1']}, tracked at c = 0 {v['n_tracked_c0']} (short at c = 1: "
+                 f"{v['n_short_c1']}, of these tracked at c = 0: {v['n_short_c1_tracked_c0']})")
+    L += ["", "--- H-GV4 price per (c | taps): df_v against the settle of the same (variant, c), mpu"]
+    for k, v in ev["h_gv4"].items():
+        L.append(f"  {k:12s} n {v['n']:3d} e_med {v['e_med']:6.2f}  df_v med {v['df_v_med_e3pu']:6.2f} "
+                 f"[{v['df_v_q25']:6.2f}, {v['df_v_q75']:6.2f}] max {v['df_v_max']:6.2f}  v_margin min "
+                 f"{v['v_margin_min_e3pu']:6.2f} med {v['v_margin_med_e3pu']:6.2f} (<0: {v['n_margin_neg']})  "
+                 f"slack_max {v['slack_max']:.3g} (last 30 min: {v['slack_term_max']:.3g}; runs with slack "
+                 f"{v['n_runs_slack']}, at most {v['n_slack_steps_max']} steps)  tap_ops sum {v['tap_ops_sum']} "
+                 f"max {v['tap_ops_max']}")
+    return "\n".join(L) + "\n"
+
+
 def main(argv: Optional[Sequence[str]] = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--pilot", type=Path, help="pilot run folder")
+    ap.add_argument("--grid", type=Path, help="Stage G run folder")
+    ap.add_argument("--ref-run", type=Path, default=g.REF_RUN)
     a = ap.parse_args(argv)
+    if a.grid is not None:
+        root = Path(__file__).resolve().parents[2]
+        ref = a.ref_run if a.ref_run.is_absolute() else root / a.ref_run
+        ev = grid_eval(a.grid, ref)
+        (a.grid / "k3_gv_eval.json").write_text(json.dumps(ev, indent=1, default=float), encoding="utf-8")
+        paths = write_grid_dat(a.grid, ev)
+        txt = grid_report(a.grid, ev)
+        (a.grid / "k3_gv_eval.out").write_text(txt, encoding="utf-8")
+        print(txt)
+        print("wrote", a.grid / "k3_gv_eval.out", a.grid / "k3_gv_eval.json", *paths)
+        return
     if a.pilot is None:
-        ap.error("--pilot <run dir> (the grid evaluation follows with Stage G)")
+        ap.error("--pilot <run dir> or --grid <run dir>")
     rows = pilot_eval(a.pilot)
     with open(a.pilot / "pilot_eval.csv", "w", newline="", encoding="utf-8") as fh:
         flat = [{k: (json.dumps(v) if isinstance(v, (dict, list)) else v) for k, v in r.items()} for r in rows]

@@ -227,7 +227,8 @@ def load_grid(run: Path) -> List[Dict[str, Any]]:
         rows = list(csv.DictReader(fh))
     for r in rows:
         for k in ("c", "fraction", "e_q_end", "requested", "f_v", "f_v_settle", "df_v", "v_margin_min",
-                  "slack_max", "tap_ops", "n_active", "realised_fraction", "off_axis_mvar"):
+                  "slack_max", "tap_ops", "n_active", "realised_fraction", "off_axis_mvar",
+                  "line_loading_max", "winding_loading_max"):
             r[k] = _f(r[k])
         # slack of the output limits over the last 30 min, and the number of steps with slack
         # (large E1+ requests start with z = 1 for 1-10 steps, as in run 0012)
@@ -367,7 +368,12 @@ def grid_eval(run: Path, ref_run: Optional[Path]) -> Dict[str, Any]:
                                     n_slack_steps_max=int(max(r["n_slack_steps"] or 0 for r in sel)),
                                     tap_ops_sum=int(sum(r["tap_ops"] or 0 for r in sel)),
                                     tap_ops_max=int(max(r["tap_ops"] or 0 for r in sel)),
-                                    e_med=float(np.median([r["e_q_end"] for r in sel])))
+                                    e_med=float(np.median([r["e_q_end"] for r in sel])),
+                                    line_max_pct=float(max(r["line_loading_max"] or 0.0 for r in sel)),
+                                    n_line_over_100=int(sum(1 for r in sel if (r["line_loading_max"] or 0.0) > 100.0)),
+                                    n_winding_over_100=int(sum(1 for r in sel
+                                                               if (r["winding_loading_max"] or 0.0) > 100.0)),
+                                    n_inadmissible=int(sum(1 for r in sel if "inadmissible" in (r["outcome"] or ""))))
     out["h_gv4"] = h4
     return out
 
@@ -469,7 +475,8 @@ def grid_report(run: Path, ev: Dict[str, Any]) -> str:
                  f"{v['v_margin_min_e3pu']:6.2f} med {v['v_margin_med_e3pu']:6.2f} (<0: {v['n_margin_neg']})  "
                  f"slack_max {v['slack_max']:.3g} (last 30 min: {v['slack_term_max']:.3g}; runs with slack "
                  f"{v['n_runs_slack']}, at most {v['n_slack_steps_max']} steps)  tap_ops sum {v['tap_ops_sum']} "
-                 f"max {v['tap_ops_max']}")
+                 f"max {v['tap_ops_max']}  line max {v['line_max_pct']:.1f} % (>100: {v['n_line_over_100']}; "
+                 f"windings >100: {v['n_winding_over_100']}; inadmissible {v['n_inadmissible']})")
     return "\n".join(L) + "\n"
 
 

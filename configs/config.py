@@ -2443,13 +2443,21 @@ class MultiTSOConfig:
     soft rows, ``TSOControllerConfig.cair_facet_g_z``) or
     ``"common_individual"`` (C+I: one common level plus one individual
     change per interface, all corners realisable; its box as input bounds
-    and its facets as extra soft rows).  Passed to
+    and its facets as extra soft rows) or ``"opf_ci"`` (2026-11-21, OPF
+    reference: the same C+I set, re-sized at the TSO's dispatch steps by an
+    AC-OPF of the plant STS with the voltage band, ``controller/opf_cair.py``;
+    an oracle, not a controller design).  Passed to
     ``DSOControllerConfig.cair_mode``."""
 
     dso_cair_voltage_rows: bool = False
     """Linearised voltage rows (STS band ``dso_v_min_pu``..``dso_v_max_pu``)
     in every corner of the joint box / C+I programme (2026-11-21, experiment).
     Passed to ``DSOControllerConfig.cair_voltage_rows``."""
+
+    opf_cair_accept: bool = False
+    """``dso_cair_mode="opf_ci"`` only (2026-11-21): check every OPF corner
+    with a pandapower power flow and record the largest deviation of the
+    interface flows and the lowest voltage margin (slower; for checks)."""
 
     tso_pcc_capability_on_output: bool = False
     """If True, apply DSO-reported PCC capability bounds to the physical

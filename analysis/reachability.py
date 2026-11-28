@@ -310,16 +310,73 @@ def _converge_single_slack_copy(net: "pp.pandapowerNet") -> "pp.pandapowerNet":
             enforce_q_lims=q_lims,
             max_iteration=100,
         )
-    except Exception as exc_warm:  # noqa: BLE001 - re-raise with context
-        raise ValueError(
-            "Failed to re-converge a single-slack copy for the canonical "
-            f"power-flow Jacobian: flat start: {flat_error}; warm start at the "
-            f"plant's solution: {exc_warm}"
-        ) from exc_warm
-    _log.warning(
-        "reachability: flat start of the single-slack copy failed (%s); "
-        "solved from the plant's solution instead", flat_error)
-    return work_net
+    except Exception as exc_warm:  # noqa: BLE001 - retried below
+        warm_error = exc_warm
+    else:
+        _log.warning(
+            "reachability: flat start of the single-slack copy failed (%s); "
+            "solved from the plant's solution instead", flat_error)
+        return work_net
+
+    # Third attempt (2026-11-11, plant OEL, Case 1 OFO three minutes after the
+    # 250 Mvar connection): a fresh solve starts every machine as PV at its
+    # set-point and switches it to PQ only after converging; where the plant
+    # holds a machine at a reactive limit far below its set-point, that PV
+    # stage can be unsolvable.  Each held machine is then entered as what it
+    # is in the plant's solution, a PQ injection of its solved P and Q, and
+    # the copy is started at that solution.  Entered only where both starts
+    # above raise, so every check that passed before is unchanged.
+    work_net = single_slack_copy(net)
+    held = _held_gens(work_net) if q_lims else []
+    if held:
+        for g in held:
+            pp.create_sgen(work_net, bus=int(work_net.gen.at[g, "bus"]),
+                           p_mw=float(work_net.res_gen.at[g, "p_mw"]),
+                           q_mvar=float(work_net.res_gen.at[g, "q_mvar"]),
+                           name=f"_held_gen_{g}")
+            work_net.gen.at[g, "in_service"] = False
+        work_net.res_bus["vm_pu"] = work_net.res_bus["vm_pu"] * (1.0 - _WARM_START_VM_OFFSET)
+        try:
+            pp.runpp(
+                work_net,
+                init="results",
+                run_control=False,
+                calculate_voltage_angles=True,
+                distributed_slack=False,
+                enforce_q_lims=q_lims,
+                max_iteration=100,
+            )
+        except Exception as exc_held:  # noqa: BLE001 - re-raise with context
+            warm_error = f"{warm_error}; held machines {held} as PQ: {exc_held}"
+        else:
+            _log.warning(
+                "reachability: flat and warm start of the single-slack copy failed "
+                "(%s; %s); solved with the machines held at a reactive limit %s as "
+                "PQ injections", flat_error, warm_error, held)
+            return work_net
+    raise ValueError(
+        "Failed to re-converge a single-slack copy for the canonical "
+        f"power-flow Jacobian: flat start: {flat_error}; warm start at the "
+        f"plant's solution: {warm_error}"
+    )
+
+
+def _held_gens(net: "pp.pandapowerNet") -> list:
+    """In-service machines other than the reference machine whose solved Q
+    lies on their ``min_q_mvar`` / ``max_q_mvar`` (PQ in the plant's solve)."""
+    if not len(net.gen) or "res_gen" not in net or not len(net.res_gen):
+        return []
+    out = []
+    for g in net.gen.index:
+        if not bool(net.gen.at[g, "in_service"]) or bool(net.gen.at[g, "slack"]):
+            continue
+        q = float(net.res_gen.at[g, "q_mvar"]) if g in net.res_gen.index else float("nan")
+        if not np.isfinite(q):
+            continue
+        if (abs(q - float(net.gen.at[g, "max_q_mvar"])) <= 1e-3
+                or abs(q - float(net.gen.at[g, "min_q_mvar"])) <= 1e-3):
+            out.append(int(g))
+    return out
 
 
 # ---------------------------------------------------------------------------

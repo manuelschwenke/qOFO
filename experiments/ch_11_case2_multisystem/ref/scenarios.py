@@ -72,6 +72,26 @@ SCENARIOS: Dict[str, Dict[str, object]] = {
         title="REFERENCE: G4 out (area 3), 250 Mvar at bus 12 (area 2), tie 17-27 out",
         events=lambda: [_gen(2, _at(30, 40)), _load(11, 250.0, _at(120, 100)),
                         _line(25, _at(210, 140))]),
+    # Case 1 reference run R1 with the plant OEL (author 2026-11-11: "if the
+    # reactive load is too big in R1, we can also go down to 150 Mvar or 200
+    # Mvar"): A with 200 Mvar.  At 250 Mvar the OEL holds G3 and OFO leaves
+    # the solvable region three minutes after the step (plant re-solves in 6
+    # of 8 steps, the guard's copy unsolvable); at 200 Mvar it runs through
+    # (qOFO daily log 2026-11-11e).
+    "A200": dict(
+        title="R1: G4 out (area 3), 200 Mvar at bus 12 (area 2), tie 17-27 out",
+        events=lambda: [_gen(2, _at(30, 40)), _load(11, 200.0, _at(120, 100)),
+                        _line(25, _at(210, 140))]),
+    # Case 1 R1 for the equivalence (author 2026-11-11: a run in which the
+    # constraints are active only in a small region at the end): 180 min from
+    # 08:00, G4 out at 30:40, 200 Mvar at bus 12 at 152:20 (140 s after a
+    # dispatch), no tie trip.  ``config`` pins the unit commitment to the 6-h
+    # window of R1/R2 from 08:00, so the shorter run keeps the same committed
+    # machines (a commitment over the run's own horizon differs).
+    "A180": dict(
+        title="R1 (equivalence): G4 out (area 3), 200 Mvar at bus 12 (area 2) at 152:20, 180 min",
+        events=lambda: [_gen(2, _at(30, 40)), _load(11, 200.0, _at(150, 140))],
+        config=dict(unit_commitment_window_s=21600.0)),
     "B": dict(
         title="area-2 stress: G3 out, line 4-14 out, 250 Mvar at bus 8",
         events=lambda: [_gen(1, _at(30, 40)), _line(7, _at(120, 100)),

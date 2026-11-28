@@ -279,6 +279,36 @@ def test_flat_start_failure_falls_back_to_the_plant_solution(monkeypatch) -> Non
     np.testing.assert_allclose(res.sigma_min_J, res_ref.sigma_min_J, rtol=1e-4)
 
 
+def test_held_machine_entered_as_pq_when_both_starts_fail(monkeypatch) -> None:
+    """Third attempt (2026-11-11, plant OEL): with a machine held at its
+    reactive limit, the copy is solved with that machine as a PQ injection of
+    its solved P and Q when the flat and the warm start both fail."""
+    import analysis.reachability as reach
+    from pandapower.powerflow import LoadflowNotConverged
+
+    net = _case9_shared_slack_after_trip()
+    g = int(net.gen.index[1])
+    net.gen.at[g, "max_q_mvar"] = float(net.res_gen.at[g, "q_mvar"]) - 5.0
+    pp.runpp(net, calculate_voltage_angles=True, distributed_slack=True, enforce_q_lims=True,
+             max_iteration=50)
+    assert reach._held_gens(net) == [g]
+
+    original = reach.pp.runpp
+    calls: list = []
+
+    def runpp(work, *args, **kwargs):
+        calls.append(len(work.sgen))
+        if len(calls) <= 2:
+            raise LoadflowNotConverged("forced failure")
+        return original(work, *args, **kwargs)
+
+    monkeypatch.setattr(reach.pp, "runpp", runpp)
+    work = reach._converge_single_slack_copy(net)
+    assert not bool(work.gen.at[g, "in_service"])
+    assert work.sgen.name.iloc[-1] == f"_held_gen_{g}"
+    np.testing.assert_allclose(work.res_bus.vm_pu, net.res_bus.vm_pu, atol=1e-6)
+
+
 def test_both_starts_failing_raises(monkeypatch) -> None:
     """If the fallback fails as well, the guard still raises, with the message
     prefix the Monte-Carlo failure classification matches on."""

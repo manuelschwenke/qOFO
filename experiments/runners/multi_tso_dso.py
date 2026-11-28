@@ -157,6 +157,7 @@ from sensitivity.numerical_h import (
 )
 from core.message import SetpointMessage, ShuntDisturbanceMessage
 from controller.slack_q_limit import install_slack_q_limit
+from controller.gen_capability_limit import install_gen_capability_limits
 from controller.der_qv_local_loop import (
     CosPhiConstLoop,
     QVLocalLoop,
@@ -2614,6 +2615,17 @@ def _run_multi_tso_dso_impl(
         if install_slack_q_limit(net, float(config.slack_q_limit_mvar)) is not None:
             print(f"[10.3] network equivalent: Q limited to "
                   f"+-{float(config.slack_q_limit_mvar):.0f} Mvar (plant)")
+    # Excitation limits of the other machines (author decision 2026-11-11):
+    # the plant holds Q on the capability curve the controllers use.
+    _oel = None
+    if getattr(config, "plant_gen_oel", False):
+        _oel = install_gen_capability_limits(net)
+        if _oel is not None:
+            print(f"[10.3] OEL/UEL: {len(_oel.gen_indices)} machines held on "
+                  f"their capability curve (plant)")
+    # With the limiter, the solves right after an event enforce the Q limits
+    # as well (post-contingency PF and its relays-held re-solve, 2026-11-11).
+    _q_post_event = bool(_oel is not None and config.enforce_q_lims_plant)
     if verbose >= 1:
         print(
             f"[10.3] Phase 3 (DER): installed {n_tso + n_dso} DER q_mode loops "
@@ -4315,7 +4327,39 @@ def _run_multi_tso_dso_impl(
                     # RMS plant has been handed an EvtOutage instead, and the
                     # next advance()/read_y() produces the post-contingency
                     # measurements from the simulator itself.
-                    if isinstance(plant, PandapowerStaticPlant):
+                    if isinstance(plant, PandapowerStaticPlant) and _q_post_event:
+                        # With the plant OEL (2026-11-11) the state after the
+                        # event respects the machines' Q limits as well: the
+                        # unconstrained first attempt let G3 sit above its
+                        # curve exactly in the snapshot the controllers read,
+                        # and SVR- and OFO-SVR parted there (Case 1, A200).
+                        # Constrained first; then the warm staged re-solve
+                        # from the state before the event; the legacy
+                        # unconstrained attempt only if both fail.
+                        _post_snap = snapshot_results(net)
+                        try:
+                            runpp_holding_taps(net, run_control=_run_control,
+                                     calculate_voltage_angles=True,
+                                     max_iteration=50, max_iter=300,
+                                     distributed_slack=config.distributed_slack,
+                                     enforce_q_lims=True)
+                        except (LoadflowNotConverged, ControllerNotConverged):
+                            try:
+                                _how = runpp_warm_staged(
+                                    net, _post_snap, calculate_voltage_angles=True,
+                                    max_iteration=100, max_iter=300,
+                                    distributed_slack=config.distributed_slack,
+                                    enforce_q_lims=True)
+                                print(f"  [Step {step}] post-contingency PF with Q "
+                                      f"limits: warm re-solve converged ({_how})")
+                            except (LoadflowNotConverged, ControllerNotConverged):
+                                print(f"  [Step {step}] post-contingency PF with Q "
+                                      f"limits diverged; legacy attempt without")
+                                runpp_holding_taps(net, run_control=_run_control,
+                                         calculate_voltage_angles=True,
+                                         max_iteration=50, max_iter=300,
+                                         distributed_slack=config.distributed_slack)
+                    elif isinstance(plant, PandapowerStaticPlant):
                         runpp_holding_taps(net, run_control=_run_control,
                                  calculate_voltage_angles=True,
                                  max_iteration=50,
@@ -4381,12 +4425,26 @@ def _run_multi_tso_dso_impl(
                         # transient post-trip operating point.  Relays held,
                         # Q(V) loops active (fix 2026-11-07; was
                         # run_control=False, which froze the DER droops).
-                        runpp_relays_held(
-                            net, calculate_voltage_angles=True,
-                            max_iteration=200, max_iter=300,
-                            distributed_slack=config.distributed_slack,
-                            enforce_q_lims=False,
-                        )
+                        # With the plant OEL the Q limits hold here too
+                        # (2026-11-11); without them only if that diverges.
+                        try:
+                            runpp_relays_held(
+                                net, calculate_voltage_angles=True,
+                                max_iteration=200, max_iter=300,
+                                distributed_slack=config.distributed_slack,
+                                enforce_q_lims=_q_post_event,
+                            )
+                        except (LoadflowNotConverged, ControllerNotConverged):
+                            if not _q_post_event:
+                                raise
+                            print(f"  [Step {step}] relays-held re-solve with Q limits "
+                                  f"diverged; legacy attempt without")
+                            runpp_relays_held(
+                                net, calculate_voltage_angles=True,
+                                max_iteration=200, max_iter=300,
+                                distributed_slack=config.distributed_slack,
+                                enforce_q_lims=False,
+                            )
 
                 # The plant after the event, before any controller of this
                 # step reads it: the baseline e(t_e+) of eq:case3:epost.
@@ -6193,6 +6251,8 @@ def _run_multi_tso_dso_impl(
                 rec.gen_q_headroom_mvar[z] = np.minimum(
                     q_max_cap - q_act, q_act - q_min_cap,
                 )
+                if _oel is not None:
+                    rec.gen_plant_q_held[z] = _oel.held(net, zd.gen_indices)
                 # Normalised reserve r_Q = min(q_max-q, q-q_min)/(q_max-q_min)
                 # for the TRACKING ERRORS & RESERVES live plot.  NaN where the
                 # capability band collapses (q_max == q_min).

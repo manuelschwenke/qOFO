@@ -507,6 +507,9 @@ class MultiTSOIterationRecord:
     # zone_def.gen_indices, like zone_q_gen.
     gen_q_min_mvar: Dict[int, NDArray] = field(default_factory=dict)
     gen_q_max_mvar: Dict[int, NDArray] = field(default_factory=dict)
+    # Plant excitation limiter (2026-11-11, config.plant_gen_oel): per machine
+    # +1 held at the OEL, -1 at the UEL, 0 free.  Empty without the limiter.
+    gen_plant_q_held: Dict[int, NDArray] = field(default_factory=dict)
     zone_gen_idx: Dict[int, NDArray] = field(default_factory=dict)
     zone_gen_in_service: Dict[int, NDArray] = field(default_factory=dict)
     zone_gen_is_slack: Dict[int, NDArray] = field(default_factory=dict)

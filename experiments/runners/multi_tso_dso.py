@@ -368,6 +368,49 @@ def _central_owner_switch_g_w(H_v, g_v, g_w, central_cfg, zone_defs,
     return g_w, factors
 
 
+def _central_owner_coupler_g_w(H_v, g_v, g_w, central_cfg, meta,
+                               g_w_coupler_owner: float, g_v_owner: float
+                               ) -> Tuple[NDArray[np.float64], Dict[str, float]]:
+    """``g_w`` of the 3W coupler taps under
+    ``central_coupler_g_w_rule='owner'`` (test 2026-11-22).
+
+    The owner rule of :func:`_central_owner_switch_g_w`, extended to the
+    couplers, whose owner in the cascade is the STS-OFO of their STS: one
+    coupler step costs the central controller as much, relative to its
+    voltage effect, as it costs that STS-OFO, ``g_w,j = g_w,own * h_j /
+    h_own,j``.  ``h_j = sum_i g_v,i H_ij^2`` runs over all central rows at the
+    central weights (TS ``g_v``, STS ``central_dso_g_v``); ``h_own,j`` over
+    the owner STS's buses at the STS-OFO's own weight ``g_v_owner``
+    (``dso_g_v``), both on the central ``H``.  Unlike the TS case the owner's
+    voltage weight differs from the central one (``central_dso_g_v =
+    M_STS_G_V_FACTOR * dso_g_v``), so ``h_j < h_own,j`` is possible: the
+    coupler then follows the lowered STS voltage weight.  Only voltage rows
+    count, as for the TS switches; the interface-Q tracking term of the
+    STS-OFO has no row in the central problem.  A coupler with
+    ``h_own,j = 0`` keeps its ``g_w``.
+    """
+    row_of = {int(b): i for i, b in enumerate(central_cfg.voltage_bus_indices)}
+    owner_rows: Dict[int, List[int]] = {}
+    for hv in meta.hv_networks:
+        rows = [row_of[int(b)] for b in hv.bus_indices if int(b) in row_of]
+        for t in hv.coupling_trafo_indices:
+            owner_rows[int(t)] = rows
+    k0 = (len(central_cfg.der_indices) + len(central_cfg.gen_indices)
+          + len(central_cfg.oltc_trafo_indices) + len(central_cfg.shunt_bus_indices))
+    g_w = np.asarray(g_w, dtype=np.float64).copy()
+    factors: Dict[str, float] = {}
+    for k, t in enumerate(central_cfg.oltc_trafo3w_indices):
+        j = k0 + k
+        rows = owner_rows[int(t)]
+        h_own = float(g_v_owner) * float(np.sum(H_v[rows, j] ** 2))
+        if h_own <= 0.0:
+            continue
+        ratio = float(np.sum(g_v * H_v[:, j] ** 2)) / h_own
+        g_w[j] = float(g_w_coupler_owner) * ratio
+        factors[f"cpl {int(t)}"] = ratio
+    return g_w, factors
+
+
 def _central_curvature_spectrum(central_controller, central_cfg):
     """Curvature spectrum of the central controller's voltage objective.
 
@@ -1804,6 +1847,10 @@ def _run_multi_tso_dso_impl(
     _dip_hv_buses: Dict[str, List[int]] = {}
     _dip_v_prev: Dict[str, float] = {}
     _dip_hold_left: Dict[str, int] = {}    # STS steps of a running dip hold
+    # The same hold for the central controller's couplers (central_coupler_dip_hold,
+    # 2026-11-22): own state per STS, one central step = one STS step.
+    _cdip_v_prev: Dict[str, float] = {}
+    _cdip_left: Dict[str, int] = {}
     # Supply hold of the STS-OFO (sts_support_hold_mpu, 2026-11-20): its own
     # trigger state (same signal as the dip hold) and the STSs whose hold
     # runs until the parent's next set-point.
@@ -2969,6 +3016,22 @@ def _run_multi_tso_dso_impl(
                 print("  [central] switch g_w from the owner's curvature (x g_w "
                       "of the owning TS-OFO): " + ", ".join(
                           f"{k} {v:.3g}" for k, v in _own.items()), flush=True)
+            _cpl_rule = config.central_coupler_g_w_rule
+            if _cpl_rule not in ("kappa", "owner"):
+                raise ValueError("central_coupler_g_w_rule must be kappa|owner")
+            if _cpl_rule == "owner":
+                _Hv_c, _gv_c = central_controller.voltage_curvature_inputs()
+                _gw_new, _own_c = _central_owner_coupler_g_w(
+                    _Hv_c, _gv_c, _gw0 if _gw_new is None else _gw_new,
+                    central_cfg, meta, float(config.g_w_dso_oltc),
+                    float(config.dso_g_v))
+                _r = np.array(list(_own_c.values()), dtype=np.float64)
+                print("  [central] coupler g_w from the owner's curvature (x g_w "
+                      "of the owning STS-OFO): " + ", ".join(
+                          f"{k} {v:.3g}" for k, v in _own_c.items())
+                      + (f"; min / median / max {_r.min():.3g} / "
+                         f"{np.median(_r):.3g} / {_r.max():.3g}" if _r.size else ""),
+                      flush=True)
             if _gw_new is not None:
                 central_controller.apply_preconditioned_g_w(_gw_new)
             _lam_new = _central_lambda(central_controller, central_cfg, meta, _rule)
@@ -4431,6 +4494,56 @@ def _run_multi_tso_dso_impl(
                     _lo_c.append(_b.level + min([0] + _dirs))
                     _hi_c.append(_b.level + max([0] + _dirs))
                 central_controller.set_shunt_bank_state(_lo_c, _hi_c)
+            # ── Coupler hold after a sudden voltage dip, per STS (2026-11-22) ──
+            # The rule of the STS-OFOs (DSO step below) on the central
+            # controller's coupler columns: trigger on the mean measured
+            # TS-side voltage of the STS's couplers against the previous
+            # central step, hold for sts_coupler_dip_hold_steps steps, released
+            # early by the same two safeguards (STS controllers' band, upward
+            # IBG headroom of this STS).
+            if config.central_coupler_dip_hold and config.sts_coupler_dip_hold_mpu > 0.0:
+                _c_der = [int(s) for s in central_cfg.der_indices]
+                _c_der_p = None
+                for _hv in meta.hv_networks:
+                    _sid = str(_hv.net_id)
+                    _cpl = [int(t) for t in _hv.coupling_trafo_indices]
+                    if _sid not in _dip_hv_buses:
+                        _dip_hv_buses[_sid] = [int(net.trafo3w.at[_t, "hv_bus"]) for _t in _cpl]
+                    _v_c = coupler_bus_mean_vm(meas_central, _dip_hv_buses[_sid])
+                    _dv_c = coupler_dip_trigger(_cdip_v_prev.get(_sid), _v_c,
+                                                float(config.sts_coupler_dip_hold_mpu))
+                    _cdip_v_prev[_sid] = _v_c
+                    if _dv_c is not None:
+                        _cdip_left[_sid] = int(config.sts_coupler_dip_hold_steps)
+                        rec.dso_coupler_dip_hold[_sid] = float(_dv_c)
+                        if verbose >= 1:
+                            print(f"  [central coupler-dip-hold {_sid}] t={time_s:.0f}s: "
+                                  f"coupler-bus V {_dv_c:+.1f} mpu in one step, couplers "
+                                  f"held for up to {config.sts_coupler_dip_hold_steps} steps",
+                                  flush=True)
+                    if _cdip_left.get(_sid, 0) > 0:
+                        if _c_der_p is None:
+                            _c_der_p = central_controller._extract_der_active_power(meas_central)
+                            _c_qlo, _c_qhi = central_controller.actuator_bounds.compute_der_q_bounds(_c_der_p)
+                        _own = {int(s) for s in _hv.sgen_indices}
+                        _pos = [k for k, s in enumerate(_c_der) if s in _own]
+                        _why_c = dip_hold_release_reason(
+                            measured_vm(meas_central, [int(b) for b in _hv.bus_indices]),
+                            float(config.dso_v_min_pu), float(config.dso_v_max_pu),
+                            float(config.sts_coupler_dip_hold_release_v_margin_pu),
+                            np.asarray(meas_central.der_q_mvar, dtype=np.float64)[_pos],
+                            np.asarray(_c_qlo, dtype=np.float64)[_pos],
+                            np.asarray(_c_qhi, dtype=np.float64)[_pos],
+                            float(config.sts_coupler_dip_hold_release_headroom))
+                        if _why_c is None:
+                            central_controller.hold_couplers(_cpl, 1)
+                            _cdip_left[_sid] -= 1
+                        else:
+                            _cdip_left[_sid] = 0
+                            rec.dso_coupler_dip_release[_sid] = _why_c
+                            if verbose >= 1:
+                                print(f"  [central coupler-dip-hold {_sid}] t={time_s:.0f}s: "
+                                      f"hold released early ({_why_c})", flush=True)
             central_out = central_controller.step(meas_central, sim_time_s=time_s)
             _prev_c = (shunt_steps_for_buses(
                 plant.read_y(), central_cfg.shunt_bus_indices) if _c_banks else [])

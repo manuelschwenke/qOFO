@@ -128,6 +128,92 @@ SCENARIOS: Dict[str, Dict[str, object]] = {
               "line 3-4 out",
         events=lambda: [_gen(1, _at(30, 40)), _load(3, 600.0, _at(90, 100)),
                         _gen(1, _at(150, 140), "restore"), _line(4, _at(240, 60))]),
+    # K3-TERT stress candidates (Ch 11 ch:case_sts:tertiary; author 2026-11-18: "only on particular,
+    # very stressed situations", "Yes, screen K1-K3"). Declared before any run in
+    # Z:/Python_Projekte/qOFO/docs/architecture/2026-11-18_ch11_k3_tert_design.md (revision 2, sec. 4.1).
+    # Of all existing OFO/OFO+ runs only E2 (R2) under OFO drives a machine to its limit (G3); under OFO+
+    # the STSs carry area 2. K1/K2 take the STS / TS-IBG capability away by the start time, K3 moves the
+    # E2 pattern into area 3 (G4, G7, W3, STS 4). Same timing as E2. Fallback declared before the
+    # screen: if a candidate fails at g_res = 0, its load step is cut to 400 Mvar (the *_400 entries).
+    "TERT_K1": dict(
+        title="K3-TERT K1: E2's events from the W5 start (3 Feb 20:00, no IBG reactive capability)",
+        start="2016-02-03T20:00:00",
+        events=lambda: SCENARIOS["E2"]["events"]()),
+    "TERT_K2": dict(
+        title="K3-TERT K2: E2's events from the W4 start (26 Nov 10:00, no TS-IBG capability, STS 888 Mvar)",
+        start="2016-11-26T10:00:00",
+        events=lambda: SCENARIOS["E2"]["events"]()),
+    # K3: G4 = gen 2; IEEE 15 = bus 14 (area 3, MC load bus); line 18 = tie 14-15 (areas 2/3, MC line).
+    # E2 opened 3-4, cutting the neighbours' feed of its load bus; K3 cuts the area-2 feed of bus 15, so
+    # the deficit must come from inside area 3.
+    "TERT_K3": dict(
+        title="K3-TERT K3: area-3 analogue of E2: G4 out, 600 Mvar at bus 15, G4 back, tie 14-15 out",
+        events=lambda: [_gen(2, _at(30, 40)), _load(14, 600.0, _at(90, 100)),
+                        _gen(2, _at(150, 140), "restore"), _line(18, _at(240, 60))]),
+    "TERT_K1_400": dict(
+        title="K3-TERT K1 fallback: as K1 with 400 Mvar at bus 4",
+        start="2016-02-03T20:00:00",
+        events=lambda: [_gen(1, _at(30, 40)), _load(3, 400.0, _at(90, 100)),
+                        _gen(1, _at(150, 140), "restore"), _line(4, _at(240, 60))]),
+    "TERT_K2_400": dict(
+        title="K3-TERT K2 fallback: as K2 with 400 Mvar at bus 4",
+        start="2016-11-26T10:00:00",
+        events=lambda: [_gen(1, _at(30, 40)), _load(3, 400.0, _at(90, 100)),
+                        _gen(1, _at(150, 140), "restore"), _line(4, _at(240, 60))]),
+    "TERT_K3_400": dict(
+        title="K3-TERT K3 fallback: as K3 with 400 Mvar at bus 15",
+        events=lambda: [_gen(2, _at(30, 40)), _load(14, 400.0, _at(90, 100)),
+                        _gen(2, _at(150, 140), "restore"), _line(18, _at(240, 60))]),
+    # K3-TERT under-excited candidates (author 2026-11-18: "the opposite direction, too high network
+    # voltages, and the need for under excited behaviour of SGs"; "do the screen", 2026-11-18): mirror
+    # images of E2 / K3 with a capacitive surplus (-600 Mvar connected) instead of the inductive load,
+    # declared before any run; same selection rule (|r| >= 0.95 for >= 15 min) and fallback (-400 Mvar,
+    # *_400 entries) as K1-K3. U3 is void (G3 off-line at W6, dev run 0013). Night start =
+    # the most under-excited MC window episode (20261067, 11 Aug 2016 03:15, undisturbed, G10 r -0.70 for
+    # 69 min under OFO and OFO+); day start = W6 (18 Jul 14:00, high export, voltage-rise corner).
+    "TERT_U1": dict(
+        title="K3-TERT U1: mirror of E2 at a light-load night (11 Aug 03:15): G3 out, -600 Mvar at bus 4, "
+              "G3 back, line 3-4 out",
+        start="2016-08-11T03:15:00",
+        events=lambda: [_gen(1, _at(30, 40)), _load(3, -600.0, _at(90, 100)),
+                        _gen(1, _at(150, 140), "restore"), _line(4, _at(240, 60))]),
+    "TERT_U2": dict(
+        title="K3-TERT U2: mirror of K3 at a light-load night (11 Aug 03:15): G4 out, -600 Mvar at bus 15, "
+              "G4 back, tie 14-15 out",
+        start="2016-08-11T03:15:00",
+        events=lambda: [_gen(2, _at(30, 40)), _load(14, -600.0, _at(90, 100)),
+                        _gen(2, _at(150, 140), "restore"), _line(18, _at(240, 60))]),
+    # Area-3 under-excited candidates (author 2026-11-19: "shouldn't we also have a under-excited case for area 3
+    # then?", "yes, but run on e5power, and take 30 cores there"). Declared before any run; same selection rule
+    # (|r| >= 0.95 for >= 15 min under OFO or OFO+). U2 (-600 Mvar at bus 15) did not bind: under OFO G4 -0.65,
+    # G7 -0.37, most of the surplus went to area 2 over the tie 14-15 until it opened. U4 scales the surplus by
+    # 1.5; U5 places it at the area-3 hub (IEEE 16 = bus 15, MC load bus) and opens the other area-2 tie 16-17
+    # (line 20, MC line). No fallback: a candidate that fails at g_res = 0 is dropped.
+    "TERT_U4": dict(
+        title="K3-TERT U4: as U2 with -900 Mvar at bus 15 (11 Aug 03:15)",
+        start="2016-08-11T03:15:00",
+        events=lambda: [_gen(2, _at(30, 40)), _load(14, -900.0, _at(90, 100)),
+                        _gen(2, _at(150, 140), "restore"), _line(18, _at(240, 60))]),
+    "TERT_U5": dict(
+        title="K3-TERT U5: G4 out, -600 Mvar at bus 16, G4 back, tie 16-17 out (11 Aug 03:15)",
+        start="2016-08-11T03:15:00",
+        events=lambda: [_gen(2, _at(30, 40)), _load(15, -600.0, _at(90, 100)),
+                        _gen(2, _at(150, 140), "restore"), _line(20, _at(240, 60))]),
+    "TERT_U1_400": dict(
+        title="K3-TERT U1 fallback: as U1 with -400 Mvar at bus 4",
+        start="2016-08-11T03:15:00",
+        events=lambda: [_gen(1, _at(30, 40)), _load(3, -400.0, _at(90, 100)),
+                        _gen(1, _at(150, 140), "restore"), _line(4, _at(240, 60))]),
+    "TERT_U2_400": dict(
+        title="K3-TERT U2 fallback: as U2 with -400 Mvar at bus 15",
+        start="2016-08-11T03:15:00",
+        events=lambda: [_gen(2, _at(30, 40)), _load(14, -400.0, _at(90, 100)),
+                        _gen(2, _at(150, 140), "restore"), _line(18, _at(240, 60))]),
+    "TERT_U3": dict(
+        title="K3-TERT U3: mirror of E2 at W6 (18 Jul 14:00): G3 out, -600 Mvar at bus 4, G3 back, line 3-4 out",
+        start="2016-07-18T14:00:00",
+        events=lambda: [_gen(1, _at(30, 40)), _load(3, -600.0, _at(90, 100)),
+                        _gen(1, _at(150, 140), "restore"), _line(4, _at(240, 60))]),
     # Period II of ch:case3:nominal (author decision 2026-11-07: "6. Nov 08:00"):
     # profile drift without disturbances, for the actuator time series.  Rule
     # (applied to the exogenous profiles only, before any run; thesis repo

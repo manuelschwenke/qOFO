@@ -261,6 +261,16 @@ dependence of the full run, unrelated to the limiter.
   audit / replay outputs on `res/oel-rerun-2026-11-28` (55b1eb2 and the next commit; not pushed). Open for the
   author: TERT_K3 OFO failures, the Z: quota (mirror of mc/0022, 0023, C2, classification runs), App B reference
   windows (script missing), the App C.2 coupler statistic definition; superseded runs not archived.
+- 10:38 **Old runs deleted on Z:** (author: "can you delete old results we no longer need? not the second recent
+  ones"; list confirmed with "Delete, then mirror"). `_oel_rerun/cleanup_20261129/cleanup_z_old_runs.py` (manifest
+  and log in the same folder; note `results/ch_11_case2_multisystem/CLEANUP_2026-11-29.md` on Z:). Deleted were
+  `runs/` of mc/0001, 0002, 0003, 0004, 0007, 0009, 0011 and 0013 and of step/0002, plus the whole folders mc/0006,
+  0008, 0010 (smoke tests) and ref/_tert_adopt: 28.48 GB, 19,715 files, 10:38-10:41. The campaigns keep README,
+  config, prescreen, logs, evaluation and summary tables, plus a `RUNS_DELETED_2026-11-29.txt` note. Kept: the OEL
+  rerun, the 11-24 record (mc/0014, 0016-0018), mc/0005 K2-SCARCE, mc/0015, ref/_tert, _tert_civ, all R2/R3 runs.
+- 10:42-10:55 mirror rerun (`cleanup_20261129/mirror_rest.ps1`, log `mirror_20261129b.log`): mc/0022, mc/0023, the
+  20 C2 runs -> `ref/_tert_oel/`, the classification runs -> `mc/_classify_20261129_oel/`. Check
+  `mirror_check.py --hash`: 25 pairs, 1,416 files, 1.416 GB, all SHA-256 equal.
 
 ## Gates
 

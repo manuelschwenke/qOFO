@@ -1,0 +1,14 @@
+path,files,bytes,newest,why,copies_elsewhere
+Z:\Python_Projekte\qOFO\results\ch_11_case2_multisystem\mc\0001_2026-11-10_155634_run_mc_v5rb\runs,1932,3491897847,2026-11-11 18:32,"v5rb MC (11-10), replaced by dip27, C+I, C+I+V, CEN dip, OEL",432 runs copied into mc/0004 -> 0013 -> 0014 (kept); originals from e5power F:\qOFO_rerun (not checked)
+Z:\Python_Projekte\qOFO\results\ch_11_case2_multisystem\mc\0002_2026-11-09_221649_run_mc_v5nr\runs,2061,3726527532,2026-11-10 11:32,"v5nr MC (11-09), old code version",originals from e5power (not checked)
+Z:\Python_Projekte\qOFO\results\ch_11_case2_multisystem\mc\0003_2026-10-29_212709_run_mc\runs,2514,4183302945,2026-10-30 12:59,"first MC (10-29), old code version",none known
+Z:\Python_Projekte\qOFO\results\ch_11_case2_multisystem\mc\0004_2026-11-12_154150_run_mc_v5rb_dip27\runs,1926,3481523020,2026-11-12 22:34,"dip27 MC (11-12), replaced by C+I / C+I+V",432 runs copied into mc/0013 -> 0014 (kept); campaign copy on e5wimi F:\qOFO_pull_stage
+Z:\Python_Projekte\qOFO\results\ch_11_case2_multisystem\mc\0007_2026-11-20_151101_run_mc_v5rb_droop\runs,256,493542550,2026-11-20 16:27,"droop MC, stopped at 86/106, replaced by mc/0009",none known
+Z:\Python_Projekte\qOFO\results\ch_11_case2_multisystem\mc\0009_2026-11-20_163721_run_mc_v5rb_droop_jointcair\runs,1926,3508380520,2026-11-20 19:06,"droop + joint CAIR MC (11-20), replaced by C+I",comparison output kept in mc/_jointcair_eval
+Z:\Python_Projekte\qOFO\results\ch_11_case2_multisystem\mc\0011_2026-11-20_215544_run_mc_v5rb_adopt_s2\runs,316,791144723,2026-11-20 22:53,C+I SVR+ MC (11-20),106 runs copied into mc/0013 -> 0014 (kept); campaign copy on e5wimi F:\qOFO_pull_stage
+Z:\Python_Projekte\qOFO\results\ch_11_case2_multisystem\mc\0013_2026-11-20_223408_run_mc_v5rb_adopt_o3\runs,1932,3767509856,2026-11-21 08:00,"C+I OFO+ MC (11-20), replaced by mc/0014 (voltage rows)",L2/M/O2/S1/S2 runs copied into mc/0014 (kept); prescreen kept here (App D source comment)
+Z:\Python_Projekte\qOFO\results\ch_11_case2_multisystem\step\0002_2026-10-28_193301_run_step\runs,5400,3555836094,2026-10-29 15:21,step study (10-28); ch:case3:step is no longer in the thesis,original save location e5power F:\qOFO_runs\qOFO (not checked)
+Z:\Python_Projekte\qOFO\results\ch_11_case2_multisystem\mc\0006_2026-11-20_150054_run_mc_smoke,31,1067060,2026-11-20 16:30,smoke test,
+Z:\Python_Projekte\qOFO\results\ch_11_case2_multisystem\mc\0008_2026-11-20_163119_run_mc_smoke,31,1097603,2026-11-20 16:35,smoke test,
+Z:\Python_Projekte\qOFO\results\ch_11_case2_multisystem\mc\0010_2026-11-20_214740_run_mc_smoke,39,2149008,2026-11-20 21:55,smoke test,
+Z:\Python_Projekte\qOFO\results\ch_11_case2_multisystem\ref\_tert_adopt,1351,1472443207,2026-11-21 10:14,"C+I OFO+ reserve-study runs (11-21 morning), replaced the same day by ref/_tert_civ",

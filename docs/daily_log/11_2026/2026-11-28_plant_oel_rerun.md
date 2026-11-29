@@ -256,6 +256,11 @@ dependence of the full run, unrelated to the limiter.
   record set alike (`2026-11-29_case3_mc_oel_wu27/coupler_setpoint_changes.py`): OFO+ 266 -> 269 events, >= 2 in
   the same direction 92 -> 91 %, one 7 -> 8 %, opposite 1 -> 1 (the text's 193 / 80 % / 19 % / 1 not reproduced,
   definition unknown).
+- 08:50 report `Z:\Python_Projekte\REPORT_plant_oel_rerun_2026-11-29.md`. Thesis data committed in
+  `Z:\latex_diss_clone` main **f93dd589** (no `.tex` text; not pushed). This log, the `_oel_rerun` tools and their
+  audit / replay outputs on `res/oel-rerun-2026-11-28` (55b1eb2 and the next commit; not pushed). Open for the
+  author: TERT_K3 OFO failures, the Z: quota (mirror of mc/0022, 0023, C2, classification runs), App B reference
+  windows (script missing), the App C.2 coupler statistic definition; superseded runs not archived.
 
 ## Gates
 

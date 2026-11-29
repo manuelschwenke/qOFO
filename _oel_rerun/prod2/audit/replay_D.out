@@ -1,0 +1,5 @@
+0/8
+
+8 runs -> prod2\audit\replay_D.csv
+D          runs    7  errors 0  beyond >1e-4 Mvar: 1 runs (max 0.0051 Mvar)  beyond >0.5 Mvar: 0 runs  held: 1 runs (OEL 72.0 min, UEL 0.0 min)  records without held-field 0
+D50        runs    1  errors 0  beyond >1e-4 Mvar: 0 runs (max 0.0000 Mvar)  beyond >0.5 Mvar: 0 runs  held: 0 runs (OEL 0.0 min, UEL 0.0 min)  records without held-field 0

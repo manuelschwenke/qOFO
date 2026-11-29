@@ -1,0 +1,36 @@
+﻿  ok  run_ref E2 L2: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref E2 S1: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref E2 O2: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref E2 S2: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref E2 O3: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref E2 M: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  (default without flag, E2 O2: plant_gen_oel=True)
+  ok  run_ref P2R_B03B15_L_Q4M L2: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref P2R_B03B15_L_Q4M S1: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref P2R_B03B15_L_Q4M O2: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref P2R_B03B15_L_Q4M S2: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref P2R_B03B15_L_Q4M O3: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref P2R_B03B15_L_Q4M M: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  (default without flag, P2R_B03B15_L_Q4M O2: plant_gen_oel=True)
+  ok  run_ref TERT_K3 L2: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref TERT_K3 S1: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref TERT_K3 O2: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref TERT_K3 S2: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref TERT_K3 O3: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref TERT_K3 M: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  (default without flag, TERT_K3 O2: plant_gen_oel=True)
+  ok  run_ref TERT_U1 L2: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref TERT_U1 S1: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref TERT_U1 O2: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref TERT_U1 S2: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref TERT_U1 O3: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_ref TERT_U1 M: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  (default without flag, TERT_U1 O2: plant_gen_oel=True)
+  ok  run_mc L2: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_mc O2: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_mc S2: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_mc O3: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_mc S1: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  ok  run_mc M: {'plant_gen_oel': True, 'enforce_q_lims_plant': True}
+  (MC prescreen config, never --config-set: plant_gen_oel=True; prescreens are copied, not recomputed)
+PREFLIGHT OK: plant_gen_oel=True and enforce_q_lims_plant=True in every worker configuration

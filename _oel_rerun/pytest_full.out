@@ -1,0 +1,66 @@
+......................................sss.FFs........................... [  6%]
+................................................s.....s................. [ 12%]
+........................................................................ [ 18%]
+........................................................................ [ 24%]
+........................................................................ [ 30%]
+...................................s.................................... [ 36%]
+...........................................................ss........... [ 42%]
+........................................................................ [ 48%]
+....ss..s..ss........................................................... [ 54%]
+........................................................................ [ 60%]
+........................................................................ [ 66%]
+.............ssss....................................................... [ 72%]
+........................................................................ [ 78%]
+........................................................................ [ 84%]
+........................................................................ [ 90%]
+........................................................................ [ 96%]
+................................................                         [100%]
+================================== FAILURES ===================================
+___________________________ test_engagement_bounds ____________________________
+
+    def test_engagement_bounds():
+>       assert V.admitted(0.03, 0.0075) and V.admitted(0.02, 0.009) and V.admitted(0.04, 0.001)
+E       assert (False)
+E        +  where False = <function admitted at 0x000001F4EF3DB1A0>(0.03, 0.0075)
+E        +    where <function admitted at 0x000001F4EF3DB1A0> = V.admitted
+
+tests\experiments\test_ch9_procedure_v2.py:19: AssertionError
+______________ test_the_largest_rho_within_the_margins_is_chosen ______________
+
+    def test_the_largest_rho_within_the_margins_is_chosen():
+        ok = {"p95": 24.0, "median_residual_mvar": 0.5, "pass": True}
+>       assert V.choose_variant({10.0: {"p95": 26.0, "median_residual_mvar": 0.6, "pass": True},
+                                 20.0: ok, 30.0: ok}) == 20.0
+E       AssertionError: assert 10.0 == 20.0
+E        +  where 10.0 = <function choose_variant at 0x000001F4EF3DB380>({10.0: {'median_residual_mvar': 0.6, 'p95': 26.0, 'pass': True}, 20.0: {'median_residual_mvar': 0.5, 'p95': 24.0, 'pass': True}, 30.0: {'median_residual_mvar': 0.5, 'p95': 24.0, 'pass': True}})
+E        +    where <function choose_variant at 0x000001F4EF3DB380> = V.choose_variant
+
+tests\experiments\test_ch9_procedure_v2.py:26: AssertionError
+============================== warnings summary ===============================
+tests\test_uc_void_events.py:28
+  F:\qOFO_oel_rerun\tests\test_uc_void_events.py:28: PytestUnknownMarkWarning: Unknown pytest.mark.slow - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.slow
+
+tests/sbx_h/test_adapter_intent.py::test_controller_intent_not_plant_snapshot
+tests/sbx_h/test_scheduler.py::test_steady_state_in_band_refs_at_v_std
+  F:\qOFO_oel_rerun\tests\sbx_h\test_scheduler.py:43: DeprecationWarning: scenario='wind_replace' is deprecated; use 'base_410'
+    net, _ = build_ieee39_net(scenario="wind_replace")
+
+tests/sbx_h/test_contract.py::test_default_contract_reproduces_base_flow
+  F:\qOFO_oel_rerun\tests\sbx_h\test_contract.py:33: DeprecationWarning: scenario='wind_replace' is deprecated; use 'base_410'
+    net, _meta = build_ieee39_net(scenario="wind_replace")
+
+tests/sbx_h/test_golden_tie_line.py::test_registry_matches_ground_truth
+  F:\qOFO_oel_rerun\tests\sbx_h\test_golden_tie_line.py:51: DeprecationWarning: scenario='wind_replace' is deprecated; use 'base_410'
+    net, _meta = build_ieee39_net(scenario="wind_replace")
+
+tests/sbx_h/test_settlement.py::test_flow_deviation_without_sag_is_not_paid
+  F:\qOFO_oel_rerun\tests\sbx_h\test_settlement.py:41: DeprecationWarning: scenario='wind_replace' is deprecated; use 'base_410'
+    net, _ = build_ieee39_net(scenario="wind_replace")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/experiments/test_ch9_procedure_v2.py::test_engagement_bounds - a...
+FAILED tests/experiments/test_ch9_procedure_v2.py::test_the_largest_rho_within_the_margins_is_chosen
+2 failed, 1180 passed, 19 skipped, 6 warnings in 7918.39s (2:11:58)
+exit 1

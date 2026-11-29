@@ -1,0 +1,20 @@
+0/968
+100/968
+200/968
+300/968
+400/968
+500/968
+600/968
+700/968
+800/968
+900/968
+
+968 runs -> _oel_rerun\replay_all.csv
+C1_OFO+    runs  103  errors 0  beyond >1e-4 Mvar: 0 runs (max 0.0000 Mvar)  beyond >0.5 Mvar: 0 runs  held: 0 runs (OEL 0.0 min, UEL 0.0 min)  records without held-field 0
+C2_OFO     runs   20  errors 0  beyond >1e-4 Mvar: 12 runs (max 16.4873 Mvar)  beyond >0.5 Mvar: 2 runs  held: 13 runs (OEL 458.3 min, UEL 245.3 min)  records without held-field 0
+MC_L2      runs  109  errors 0  beyond >1e-4 Mvar: 0 runs (max 0.0000 Mvar)  beyond >0.5 Mvar: 0 runs  held: 0 runs (OEL 0.0 min, UEL 0.0 min)  records without held-field 0
+MC_M       runs  109  errors 0  beyond >1e-4 Mvar: 1 runs (max 0.0418 Mvar)  beyond >0.5 Mvar: 0 runs  held: 2 runs (OEL 1.3 min, UEL 0.0 min)  records without held-field 0
+MC_O2      runs  109  errors 0  beyond >1e-4 Mvar: 0 runs (max 0.0000 Mvar)  beyond >0.5 Mvar: 0 runs  held: 0 runs (OEL 0.0 min, UEL 0.0 min)  records without held-field 0
+MC_O3      runs  300  errors 0  beyond >1e-4 Mvar: 2 runs (max 0.0009 Mvar)  beyond >0.5 Mvar: 0 runs  held: 4 runs (OEL 114.3 min, UEL 0.0 min)  records without held-field 0
+MC_S1      runs  109  errors 0  beyond >1e-4 Mvar: 2 runs (max 0.0039 Mvar)  beyond >0.5 Mvar: 0 runs  held: 3 runs (OEL 75.3 min, UEL 0.0 min)  records without held-field 0
+MC_S2      runs  109  errors 0  beyond >1e-4 Mvar: 0 runs (max 0.0000 Mvar)  beyond >0.5 Mvar: 0 runs  held: 0 runs (OEL 0.0 min, UEL 0.0 min)  records without held-field 0

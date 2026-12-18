@@ -60,6 +60,39 @@ DER_Q_CAPABILITY_OVERRIDE_PU: Optional[float] = None
 #: (``network.ieee39.constants.RESERVED_OP_DIAGRAM`` is the same string).
 RESERVED_OP_DIAGRAM: str = "VDE-AR-N-4120-v2-reserved"
 
+#: Optional Q-envelope factor carried in an ``op_diagram`` string (ADDED
+#: 2026-11-12, K3-SWP of thesis ch:case_sts:sweep, author: "Q headroom at fixed
+#: P" as a scaled capability envelope): ``"<diagram>|q*<f>"`` multiplies the
+#: Q box of ``<diagram>`` by ``f`` at unchanged S_n and P.  The P thresholds of
+#: the dead zone and ramp are those of ``<diagram>`` (they are not scaled).
+#: Because the factor travels with the diagram string, the controller bounds
+#: (:meth:`ActuatorBounds._compute_single_der_q_capability`) and the plant clip
+#: (``controller.der_qv_local_loop._qv_capability``) read the same value.  No
+#: string without the separator changes meaning.
+Q_ENVELOPE_SEP: str = "|q*"
+
+
+def split_q_envelope(op_diagram: str) -> tuple[str, float]:
+    """``(diagram, factor)`` of an ``op_diagram`` string; factor 1 without
+    the :data:`Q_ENVELOPE_SEP` suffix.  A factor must be finite and > 0."""
+    s = str(op_diagram)
+    if Q_ENVELOPE_SEP not in s:
+        return s, 1.0
+    base, f = s.split(Q_ENVELOPE_SEP, 1)
+    factor = float(f)
+    if not (math.isfinite(factor) and factor > 0.0):
+        raise ValueError(f"Q-envelope factor must be finite and > 0: {op_diagram!r}")
+    return base, factor
+
+
+def with_q_envelope(op_diagram: str, factor: float) -> str:
+    """``op_diagram`` with its Q box scaled by ``factor`` (factors compose)."""
+    base, f0 = split_q_envelope(op_diagram)
+    f = f0 * float(factor)
+    if not (math.isfinite(f) and f > 0.0):
+        raise ValueError(f"Q-envelope factor must be finite and > 0: {factor!r}")
+    return base if f == 1.0 else f"{base}{Q_ENVELOPE_SEP}{f:g}"
+
 
 def set_der_q_capability_override(value: Optional[float]) -> None:
     """Set (or clear with ``None``) the global DER capability override."""
@@ -507,6 +540,14 @@ class ActuatorBounds:
         if DER_Q_CAPABILITY_OVERRIDE_PU is not None:
             q = float(DER_Q_CAPABILITY_OVERRIDE_PU) * s_rated_mva
             return -q, q
+
+        # Optional Q-envelope factor (K3-SWP): the box of the base diagram,
+        # scaled; see :data:`Q_ENVELOPE_SEP`.
+        base, factor = split_q_envelope(op_diagram)
+        if factor != 1.0:
+            q_min, q_max = self._compute_single_der_q_capability(
+                p_ratio=p_ratio, s_rated_mva=s_rated_mva, op_diagram=base)
+            return factor * q_min, factor * q_max
 
         if op_diagram == 'STATCOM':
             # Full circle diagram: Q = ±sqrt(S_n² - P²)

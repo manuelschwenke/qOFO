@@ -265,3 +265,221 @@ DSO weights are equal in all rows (g_w_dso_der 1.528, g_w_dso_oltc 11.34).
   `trial_ae17_v5_run0002` on `res/trial-v5-2026-11-09`.
 - The driver finished rc 0 after 21.68 h. The follow-up queue (record, switch, C, D1+D2,
   G3-off report) polls every 5 min.
+
+### 2026-11-09 18:18 Follow-ups done: C, D1+D2, G3-off report
+All follow-ups ran from the queue `ch_9_18_followups_v5`, from 16:38 to 18:18; `followups_v5/FOLLOWUPS_DONE.json`.
+- **Switch:** `SELECTED_PARAMSET = ch9_selected_nr_2026_11_v5` (commit fdacdda).
+- **C:** the settling figure was regenerated, Stage-I verification against the confirmation of
+  ae17a8cfdcce. The generator copy is in
+  `Z:\latex_diss_clone\graphics\Ch8\data\2026-11-09_settling\`.
+- **D1+D2** (e5power run `0003_2026-11-09_163808_ch_9_4_deadband`, 16:38–17:11):
+  - **D1:**
+    - Δ* = **0.0075 pu**, and the next narrower candidate is 0.005. Routine drift reaches
+      d_max 0.00268 pu (W6, STS level).
+    - **Width gate: not OK.** REF runs with `tso_qv_deadband_pu = dso_qv_deadband_pu = 0.01`. For
+      comparison, the v4 D1 gave 0.01 (run 0012 / 0014 on qOFO_res).
+    - **Author decision (2026-11-09, REF session):** "We will use 0.01 width and argue again with
+      one value higher for margin reasons." So REF and Case 1 keep 0.010 = Δ* + one candidate step.
+      The gate result is expected and needs no code change; this run is the D1 record.
+  - **D2** (6 windows × 4 events × 3 legs, ±200 Mvar at buses 7 and 11):
+
+    | leg | width | mean abs ΔV at the event bus | mean STS Q(V) support | TS support |
+    |---|---|---|---|---|
+    | off | – | 0.0513 pu | 0 | 0 |
+    | star | 0.0075 | 0.0391 pu (−24 %) | 80 Mvar | 0 |
+    | wide | 0.015 | 0.0432 pu (−16 %) | 44 Mvar | 0 |
+
+    The TS deadband is not reached in any event: the largest TS-level v_eff is ≈ 0.008 pu with
+    the deadband off, and below 0.005 pu with it on.
+- **G3-off report** (e5wimi run `0001_2026-11-09_163850_mini_mc_v5_g3off`, 21 G3-off seeds of
+  mini-MC 0007, O2 = OFO and O3 = OFO+, 180 min). It is compared against the v4 weights
+  (`ch9_selected_uc_2026_11_v4`) of mini-MC 0007 on the same seeds; the comparison script is in the
+  session scratchpad, `g3off_compare.py`.
+
+  | | O2 v4 | O2 v5 | O3 v4 | O3 v5 |
+  |---|---|---|---|---|
+  | ok / fail_osc / fail_abort | 15 / 6 / 0 | 13 / 8 / 0 | 20 / 0 / 1 | **17 / 3 / 1** |
+  | e_v zone 2 (paired ok seeds) | 0.01470 | 0.01339 (−8.9 %) | 0.00665 | 0.00530 (−20.2 %) |
+  | t_out zone 2 | 0.133 | 0.109 (−18 %) | 0.081 | 0.015 (−81 %) |
+  | e_v zone 1 / zone 3 | 0.00780 / 0.00716 | −3.0 % / −4.0 % | 0.00710 / 0.00514 | −2.9 % / −12.0 % |
+  | TS taps, sum per episode | 4.0 | 9.3 | 2.3 | 4.9 |
+  | bank ops | 12.5 | 10.8 | 3.2 | 2.5 |
+  | STS coupler taps | 104 | 97 | 20.8 | 26.8 |
+  | e_sts_rms interface (Mvar) | 30.7 | 88.9 | 0.82 | 1.16 |
+
+  - **Every v5 fail_osc is an STS coupler** that reverses tap direction exactly twice in the last
+    30 min, i.e. at the criterion's threshold; 20261014 also has one TS reversal.
+  - **New O3 failures:** 20261014, 20261038 and 20261100. All three are `ok` with the v4 weights.
+  - 20261074 O3 aborts with the v4 and the v5 weights (power flow not converged).
+  - O2 changes, v5 against v4:
+    - newly failing: 20261014, 20261063, 20261069, 20261132;
+    - no longer failing: 20261137, 20261138.
+  - **Reading:**
+    - In zone 2 the v5 weights improve the voltage error and the time outside the band, most of
+      all with OFO+.
+    - TS taps roughly double, and the PCC tracking error in O2 nearly triples. Both are consistent
+      with a cheaper PCC setpoint.
+    - STS coupler cycling at the horizon end becomes more frequent: in O3, 0 → 3 of 21.
+  - This is not a ranking criterion of v5 ("reported, not ranked").
+- The 18:00 affinity widening failed: `-Roots 159568,49828` reached the script as a single string.
+  It had no effect, because the G3-off report stayed on the queue's 10-CPU mask and finished at 18:18.
+
+### 2026-11-09 19:00 Probe of the three new O3 fail_osc seeds of the G3-off report (author: "Yes")
+Analysis only; no code was changed. The scripts are in the session scratchpad: `g3off_osc_probe.py`,
+`g3off_osc_trace.py`, `g3off_pcc_steps.py`. The v4 step logs of 20261014, 20261038 and 20261100
+(O3) were copied from e5power `F:\qOFO_runs\qOFO_net\…\0007_…\runs`.
+- **Variants:**
+  - O2 = TSO-OFO with local STS control;
+  - O3 = TSO-OFO with STS-OFO, i.e. the proposed cascade.
+  - `fail_osc` means one tap position reverses at least twice in the last 30 min (150–180 min).
+- **Fact 1: in O3 every v5 failure follows an event inside the evaluated tail.** 7 of the 21 seeds
+  have an event at 150–153 min.
+  - With v5, 3 of these 7 fail (20261014 load trip at 152; 20261038 load connect at 152; 20261100
+    gen trip at 151.3) and 4 pass. With v4, 0 of 7 fail.
+  - Neither weight set has an O3 failure among the 14 seeds without a tail event.
+  - The reversals start at 151–154 min, and the last coupler move is at 162–167 min. There is no
+    activity after that, so it is a damped post-event response, not a limit cycle.
+- **Fact 2: the mechanism is overshoot of the TSO's PCC setpoint.** The DSO PCC setpoints at the
+  TSO steps after the event:
+  - **v5:** the first step is 37–50 Mvar per DSO, and the next TSO step takes back 44–53 % of it.
+    - 20261100 DSO_1: −102 → −55 → −79 → −82 Mvar.
+    - 20261038 DSO_1: −72 → −122 → −98 Mvar.
+  - **v4:** the first step is 31–36 Mvar and the take-back ≈ 10 % (20261100 DSO_1: −71 → −36 → −40).
+  - All DSOs of a zone move together, in the same direction.
+  - The STS-OFOs track the setpoint with their couplers: down with the step, back up with the
+    take-back, so each coupler moves 2–4 times, i.e. 2 reversals.
+  - In O2, failures also occur without any event (v5: 20261063, 20261132; v4: 20261086, 20261110,
+    20261138). That is local STS cycling, which is a different mechanism.
+- **Fact 3: zone-2 voltage in the three failing seeds is still clearly better with v5:**
+
+  | seed | e_v zone 2, v4 → v5 | t_out zone 2, v4 → v5 | worst zone 2, v4 → v5 |
+  |---|---|---|---|
+  | 20261014 | 0.00902 → 0.00587 | 0.361 → 0.044 | 0.0464 → 0.0326 |
+  | 20261038 | 0.00935 → 0.00596 | 0.911 → 0.144 | 0.0353 → **0.0486** |
+  | 20261100 | 0.01403 → 0.01032 | 0.846 → 0.339 | 0.0575 → **0.0631** |
+
+  The peak deviation is larger in two of the seeds, which is consistent with the overshoot.
+- **Hypothesis, not verified:** the take-back ratio of ≈ 0.5 corresponds to a step gain λ ≈ 1.5
+  on the common zone-2 PCC direction (linear model e_{k+1} = (1 − λ) e_k). λ_max(B) of
+  ae17a8cfdcce is 1.530, against a ceiling of 1.546.
+  - The scalar design estimate λ_pcc = κ / g_w_pcc gives only 0.65–0.78 at the 16 G3-off points
+    (κ 0.142–0.169). The overshoot would therefore have to come from the common mode of several
+    PCCs, or from the other actuators acting in the same step, or from a mismatch between the
+    cached sensitivities and the plant after the event.
+  - Check: the eigenvector of λ_max at the G3-off bank points.
+- **Consequence:**
+  - The v5 selection is unchanged. The fail_osc in O3 measures one overshoot after an event in the
+    tail, which makes the label sensitive to when the event falls.
+  - What the design permits: the λ ceiling 1.546 guarantees contraction (λ < 2) but allows an
+    overshoot of up to |1 − λ| ≈ 0.55 per TSO step.
+
+### 2026-11-09 20:20 Check of the λ hypothesis: dominant mode of B at the G3-off points (author: "Yes")
+Analysis only. Script `lam_mode_probe.py` in the session scratchpad. It recomputes
+`tuning.stage1_screen.lambda_max_B` (banks excluded, exclusive groups reduced, asserted equal to the
+library value) on the 192 cached points of run 0002 (W1–W6 plus `operating_points_lambda`), with
+eigenvector class shares in the scaled coordinates.
+
+| | v5 (ae17a8cfdcce) | v4 (061dadc05755) |
+|---|---|---|
+| λ_max(B), where | 1.530, **TS_1** (F0808_02_12h) | 1.460, TS_1 (F0822_08_12h) |
+| eigenvector of that mode | TS OLTC 0.83, gen 0.11, IBG 0.05 | IBG 0.75, TS OLTC 0.24 |
+| λ in TS_2 at the 16 G3-off points | **0.74–0.85** | 0.26–0.27 |
+| eigenvector in TS_2, G3-off | PCC 0.81–0.87 (all PCCs with the same sign), TS OLTC 0.13–0.19 | PCC 0.34–0.49, TS OLTC 0.51–0.66 |
+| max λ TS_3 / STS | 1.09 (OLTC 0.80) / 1.41 (STS DSO_4, IBG 0.93) | 0.57 / 1.44 |
+
+- **The hypothesis of the 19:00 entry ("λ ≈ 1.5 on the common zone-2 PCC mode") is refuted** in
+  the controller's model.
+  - The common PCC mode in TS_2 at the G3-off points has λ = 0.74–0.85 < 1. In the linear model
+    the error decays monotonically, with a residual factor 1 − λ = 0.15–0.26 per TSO step.
+  - The λ_max(B) of 1.530 is an OLTC-dominated mode in zone 1.
+  - v5 raises the PCC mode's λ by a factor of about 3 against v4 (g_w_pcc 0.873 → 0.218).
+  - The "consequence" bullet of the 19:00 entry (overshoot of up to |1 − λ| permitted by the
+    ceiling) therefore does not explain zone 2.
+- **Zone-2 voltage error at the TSO steps after the event** (`zone_v_rms_err_meas_pu[2]`; script
+  `g3off_zone_v.py`):
+
+  | seed | weights | 153 min | 156 min | 159 min | 162 min |
+  |---|---|---|---|---|---|
+  | 20261100 | v5 | 0.0113 | **0.0171** | 0.0032 | 0.0042 |
+  | 20261100 | v4 | 0.0123 | 0.0130 | 0.0071 | 0.0080 |
+  | 20261038 | v5 | 0.0154 | **0.0172** | 0.0047 | 0.0040 |
+  | 20261038 | v4 | 0.0162 | 0.0125 | 0.0090 | 0.0083 |
+
+  - With v5, the first TSO step after the event makes the zone-2 error larger, and the next step
+    corrects it. This is a first step in the wrong direction or of the wrong size, not an
+    overshoot through zero.
+  - In 20261100, zone-2 v_mean falls from 1.0266 to 1.0169 pu in the 20 s after the 153-min step,
+    under both weight sets (v4: 1.0270 → 1.0200).
+- **Open: why the first post-event step worsens the zone-2 error.** The linear per-layer model
+  predicts no overshoot, so the cause is outside B. Candidates, none verified:
+  - (a) Inter-layer coupling: right after the event the STS-OFOs already act at 20 s, with
+    couplers at 151.33 min. The TSO step at 153 min is computed on a measurement that does not
+    contain their response yet, so both layers correct the same disturbance. B is evaluated per
+    layer and does not contain this coupling.
+  - (b) Mismatch between the cached sensitivities and the plant after the event (generator trip,
+    load step).
+  - (c) TS OLTC moves in the same TSO step: TS taps rise from 2.3 to 4.9 per episode in O3.
+  - Possible check: replay 20261100 O3 with v5 and with v5 at v4's g_w_pcc, and decompose the
+    first post-event step by actuator class.
+
+### 2026-11-09 21:40 Replay of 20261100 O3: the first post-event step is three bank releases plus PCC (author: "Yes")
+Analysis only; the code is unchanged. Scripts are in the session scratchpad: `replay_20261100.py`
+and `replay_analyse.py`.
+- **Method.** `run_mc.variant_task` was run on this checkout for seed 20261100, variant O3. The
+  episode, unit commitment, events and noise are the MC's own.
+  - The weights come in through a patched `run_case1.apply_paramset`.
+  - `TSOController.step` is wrapped to record H, σ, y_pred and the class indices of every TSO step
+    between 145 and 170 min.
+  - The three runs took 14–16 min each, in parallel at below-normal priority.
+- **Outcomes:**
+
+  | case | outcome | rev_sts | zone-2 e_v | worst | t_out |
+  |---|---|---|---|---|---|
+  | G3-off report run (v5) | fail_osc | 2 | 0.01032 | 0.0631 | 0.339 |
+  | replay v5 | fail_osc | 2 | 0.01032 | 0.0631 | 0.339 (**reproduced exactly**) |
+  | replay v5 with g_w_pcc = 0.873 (v4) | fail_osc | 2 | 0.01265 | 0.0573 | 0.435 |
+  | replay v4 | ok | 1 | 0.01403 | 0.0575 | 0.846 |
+
+- **Zone-2 TSO steps, mean ΔV over the zone's monitored buses** (setpoint 1.03 pu):
+
+  | case | V_mean at 153 | predicted ΔV at 153 (banks / PCC / TS OLTC) | actual ΔV to 156 | V_mean at 156 | predicted / actual ΔV at 156 (PCC only) | rms error 153 / 156 / 159 |
+  |---|---|---|---|---|---|---|
+  | v5 | 1.0405 | −0.0331 (−0.0212 / −0.0109 / −0.0010) | −0.0270 | 1.0136 | +0.0150 / +0.0145 | 0.0113 / 0.0171 / 0.0032 |
+  | v5, g_w_pcc v4 | 1.0399 | −0.0258 (−0.0215 / −0.0037 / −0.0006) | −0.0241 | 1.0159 | +0.0032 / +0.0093 | 0.0108 / 0.0148 / 0.0059 |
+  | v4 | 1.0390 | −0.0257 (−0.0218 / −0.0030 / −0.0010) | −0.0209 | 1.0181 | +0.0026 / +0.0067 | 0.0123 / 0.0130 / 0.0071 |
+
+- **Established, from the model and the plant data:**
+  1. The generator trip at 151.3 min **raises** zone-2 V_mean by ≈ 0.010 pu, to ≈ +0.010 above the
+     setpoint.
+  2. At 153 min the zone-2 TSO releases one MSC stage in **each of three STSs at once** (bank
+     columns σ = −1, −1, −1). Together that is −0.021 pu predicted, i.e. **twice the error**.
+     - The same three banks switch in all three cases (g_w_tso_shunt 20.09 against 19.02).
+  3. **The overshoot is in the controller's own prediction**: −0.033 pu (v5) / −0.026 (v4) against
+     an error of +0.010. The plant realises 81–82 % of the predicted step. This is not a
+     sensitivity mismatch; candidate (b) is ruled out for zone 2.
+  4. The voltage crosses the setpoint: from +0.010 to −0.016 (v5) / −0.012 (v4). The banks are
+     then locked, so the correction at 156 min comes from the PCC alone.
+     - v5 corrects within one step: +0.015 predicted, +0.0145 actual, rms error 0.0032 at 159.
+     - v4 corrects slowly: 0.0071 at 159.
+     - The setpoint take-back (−55 → −79 Mvar for DSO_1) is this PCC correction. The STS couplers
+       follow it, which gives the second reversal.
+  5. **The PCC price only scales the effect.** With v5 the PCC adds −0.011 pu to the bank step at
+     153 min (v4: −0.003), and makes the correction at 156 min larger.
+     - With v4's g_w_pcc alone (other v5 weights unchanged), the run still ends fail_osc with
+       rev_sts 2, i.e. at the threshold. Other weight differences (DSO, TS OLTC, gen, IBG) also
+       contribute; the replay does not separate them.
+  6. **Inter-zone effect.** The zone-2 bank release lowers zones 1 and 3 by 0.011 / 0.015 pu. Their
+     models do not contain it: their predictions were −0.0075 / −0.0008. Both correct at 156 min.
+- **Reading.**
+  - The root of the post-event overshoot in this episode is the joint commit of three bank stages
+    in one TSO step. Their combined effect is twice the triggering error, so the switch overshoots
+    by construction.
+  - The λ screen excludes the banks (procedure v4: "judged by the hunting filter"). The engage rule
+    commits each bank column on its own gradient, and the exclusive groups reduce only within one
+    STS. Joint commits across STSs therefore go into no check.
+  - v5's cheaper PCC amplifies the overshoot and makes the correction faster, which also moves the
+    couplers more.
+- **Open, author decision (architecture):** whether to limit bank commits per zone and TSO step
+  (e.g. to one), or to accept a commit only if its predicted error does not change sign
+  (|e + H_bank σ_bank| < |e|), or to accept the behaviour and adjust the fail_osc reading for
+  events in the tail. **Nothing has been changed.**

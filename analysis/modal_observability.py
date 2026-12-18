@@ -26,8 +26,8 @@ non-zero ``C P_0 B`` would be a ramp and is reported, never divided by
 Settling time ``T_s`` = the last time ``|y(t) - y(inf)|`` exceeds the band,
 evaluated on a grid to 600 s (not a bound).  Bands and step sizes are the
 Gate-D ones already in the repo (``pf/screening.py``): 1e-3 pu voltage, 1 Mvar
-reactive power; DER ``min(60 Mvar, 0.5 S_n, upward headroom)``, AVR set-point
-0.02 pu, one tap.  A relative settling time (band ``e^-kappa |dy_inf|``) is
+reactive power; DER ``min(40 Mvar, 0.5 S_n, upward headroom)``, AVR set-point
+0.01 pu, one tap (2026-11-28).  A relative settling time (band ``e^-kappa |dy_inf|``) is
 reported alongside.  Tap responses are timed from contact: the 5 s
 command-to-contact dead time is not part of the linear model.
 
@@ -83,9 +83,16 @@ KAPPA = 3.0
 T_STS = 20.0
 T_TAP = 5.0
 BAND = {"V": 1e-3, "Q": 1.0}
-DER_STEP_MVAR = 60.0
-#: Largest AVR set-point step (author's decision 2026-09-23; the Gate-D
-#: catalogue used 0.02 pu).
+#: Largest IBG reactive-power step per park, capped further by 0.5 S_n and the
+#: upward headroom.  60 Mvar until 2026-11-27; 40 Mvar since 2026-11-28 (author):
+#: the largest TS-park dispatch step in the R2 runs of record is 35.2 Mvar,
+#: rounded up (thesis graphics/Ch8/data/2026-11-27_r2_step_sizes).
+DER_STEP_MVAR = 40.0
+#: Largest AVR set-point step.  0.01 pu by the author's decision of 2026-09-23
+#: (the Gate-D catalogue used 0.02 pu); 0.02 pu since 2026-11-27 (author: the
+#: largest single AVR move in the R2 runs of record is 0.021 pu, OFO, G3 after
+#: its reconnection; rounded; thesis graphics/Ch8/data/2026-11-27_r2_step_sizes),
+#: back to 0.01 pu on 2026-11-27 (author: 0.02 pu needs 25.9 s > T_STS in W2).
 AVR_STEP_PU = 0.01
 #: |lambda| below this x max|lambda| is a structural zero.
 ZERO_REL = 1e-10

@@ -1,0 +1,368 @@
+[
+ {
+  "window": "W2",
+  "start": "2016-02-22 13:00",
+  "scenario": "rural_700_north_res",
+  "controllers_dropped": 43,
+  "decommitted_machines_dropped": [
+   {
+    "gen": 7,
+    "name": "G9_bus37",
+    "bus": 37,
+    "trafos": [
+     10
+    ]
+   }
+  ],
+  "max_dvm_pu": 0.0,
+  "max_dva_deg": 0.0,
+  "max_dq_gen_mvar": 0.0,
+  "max_dp_gen_mw": 0.0,
+  "slack_q_mvar": [
+   35.422813078093895
+  ],
+  "slack_q_limit_mvar": 1200.0,
+  "gens_in_service": [
+   "G10_bus29",
+   "G3_bus31",
+   "G4_bus32",
+   "G7_bus35",
+   "G1_bus38"
+  ],
+  "n_bus": 117,
+  "n_sgen_in_service": 42,
+  "dso_overrides": {
+   "dso_der_scale": {
+    "DSO_3": 2.0
+   },
+   "dso_load_p_scale": {
+    "DSO_3": 2.0
+   }
+  },
+  "path": "export\\snapshots_2026-11-27\\full_W2_20160222-1300_runner.json",
+  "roundtrip_ok": true,
+  "roundtrip_max_dev": {
+   "bus.vm_pu": 0.0,
+   "bus.va_degree": 0.0,
+   "bus.p_mw": 0.0,
+   "bus.q_mvar": 0.0,
+   "line.p_from_mw": 0.0,
+   "line.q_from_mvar": 0.0,
+   "line.p_to_mw": 0.0,
+   "line.q_to_mvar": 0.0,
+   "line.i_from_ka": 0.0,
+   "line.i_to_ka": 0.0,
+   "trafo.p_hv_mw": 0.0,
+   "trafo.q_hv_mvar": 0.0,
+   "trafo.p_lv_mw": 0.0,
+   "trafo.q_lv_mvar": 0.0,
+   "trafo.i_hv_ka": 0.0,
+   "trafo.i_lv_ka": 0.0,
+   "trafo3w.p_hv_mw": 0.0,
+   "trafo3w.q_hv_mvar": 0.0,
+   "trafo3w.p_mv_mw": 0.0,
+   "trafo3w.q_mv_mvar": 0.0,
+   "trafo3w.p_lv_mw": 0.0,
+   "trafo3w.q_lv_mvar": 0.0,
+   "load.p_mw": 0.0,
+   "load.q_mvar": 0.0,
+   "sgen.p_mw": 0.0,
+   "sgen.q_mvar": 0.0,
+   "gen.p_mw": 0.0,
+   "gen.q_mvar": 0.0,
+   "gen.vm_pu": 0.0,
+   "gen.va_degree": 0.0,
+   "shunt.p_mw": 0.0,
+   "shunt.q_mvar": 0.0,
+   "shunt.vm_pu": 0.0
+  }
+ },
+ {
+  "window": "W3",
+  "start": "2016-01-04 08:00",
+  "scenario": "rural_700_north_res",
+  "controllers_dropped": 43,
+  "decommitted_machines_dropped": [],
+  "max_dvm_pu": 0.0,
+  "max_dva_deg": 0.0,
+  "max_dq_gen_mvar": 0.0,
+  "max_dp_gen_mw": 0.0,
+  "slack_q_mvar": [
+   2.67023677816951
+  ],
+  "slack_q_limit_mvar": 1200.0,
+  "gens_in_service": [
+   "G10_bus29",
+   "G3_bus31",
+   "G4_bus32",
+   "G7_bus35",
+   "G9_bus37",
+   "G1_bus38"
+  ],
+  "n_bus": 118,
+  "n_sgen_in_service": 42,
+  "dso_overrides": {
+   "dso_der_scale": {
+    "DSO_3": 2.0
+   },
+   "dso_load_p_scale": {
+    "DSO_3": 2.0
+   }
+  },
+  "path": "export\\snapshots_2026-11-27\\full_W3_20160104-0800_runner.json",
+  "roundtrip_ok": true,
+  "roundtrip_max_dev": {
+   "bus.vm_pu": 0.0,
+   "bus.va_degree": 0.0,
+   "bus.p_mw": 0.0,
+   "bus.q_mvar": 0.0,
+   "line.p_from_mw": 0.0,
+   "line.q_from_mvar": 0.0,
+   "line.p_to_mw": 0.0,
+   "line.q_to_mvar": 0.0,
+   "line.i_from_ka": 0.0,
+   "line.i_to_ka": 0.0,
+   "trafo.p_hv_mw": 0.0,
+   "trafo.q_hv_mvar": 0.0,
+   "trafo.p_lv_mw": 0.0,
+   "trafo.q_lv_mvar": 0.0,
+   "trafo.i_hv_ka": 0.0,
+   "trafo.i_lv_ka": 0.0,
+   "trafo3w.p_hv_mw": 0.0,
+   "trafo3w.q_hv_mvar": 0.0,
+   "trafo3w.p_mv_mw": 0.0,
+   "trafo3w.q_mv_mvar": 0.0,
+   "trafo3w.p_lv_mw": 0.0,
+   "trafo3w.q_lv_mvar": 0.0,
+   "load.p_mw": 0.0,
+   "load.q_mvar": 0.0,
+   "sgen.p_mw": 0.0,
+   "sgen.q_mvar": 0.0,
+   "gen.p_mw": 0.0,
+   "gen.q_mvar": 0.0,
+   "gen.vm_pu": 0.0,
+   "gen.va_degree": 0.0,
+   "shunt.p_mw": 0.0,
+   "shunt.q_mvar": 0.0,
+   "shunt.vm_pu": 0.0
+  }
+ },
+ {
+  "window": "W4",
+  "start": "2016-11-26 10:00",
+  "scenario": "rural_700_north_res",
+  "controllers_dropped": 43,
+  "decommitted_machines_dropped": [],
+  "max_dvm_pu": 0.0,
+  "max_dva_deg": 0.0,
+  "max_dq_gen_mvar": 0.0,
+  "max_dp_gen_mw": 0.0,
+  "slack_q_mvar": [
+   -6.330286264096685
+  ],
+  "slack_q_limit_mvar": 1200.0,
+  "gens_in_service": [
+   "G10_bus29",
+   "G3_bus31",
+   "G4_bus32",
+   "G7_bus35",
+   "G9_bus37",
+   "G1_bus38"
+  ],
+  "n_bus": 118,
+  "n_sgen_in_service": 42,
+  "dso_overrides": {
+   "dso_der_scale": {
+    "DSO_3": 2.0
+   },
+   "dso_load_p_scale": {
+    "DSO_3": 2.0
+   }
+  },
+  "path": "export\\snapshots_2026-11-27\\full_W4_20161126-1000_runner.json",
+  "roundtrip_ok": true,
+  "roundtrip_max_dev": {
+   "bus.vm_pu": 0.0,
+   "bus.va_degree": 0.0,
+   "bus.p_mw": 0.0,
+   "bus.q_mvar": 0.0,
+   "line.p_from_mw": 0.0,
+   "line.q_from_mvar": 0.0,
+   "line.p_to_mw": 0.0,
+   "line.q_to_mvar": 0.0,
+   "line.i_from_ka": 0.0,
+   "line.i_to_ka": 0.0,
+   "trafo.p_hv_mw": 0.0,
+   "trafo.q_hv_mvar": 0.0,
+   "trafo.p_lv_mw": 0.0,
+   "trafo.q_lv_mvar": 0.0,
+   "trafo.i_hv_ka": 0.0,
+   "trafo.i_lv_ka": 0.0,
+   "trafo3w.p_hv_mw": 0.0,
+   "trafo3w.q_hv_mvar": 0.0,
+   "trafo3w.p_mv_mw": 0.0,
+   "trafo3w.q_mv_mvar": 0.0,
+   "trafo3w.p_lv_mw": 0.0,
+   "trafo3w.q_lv_mvar": 0.0,
+   "load.p_mw": 0.0,
+   "load.q_mvar": 0.0,
+   "sgen.p_mw": 0.0,
+   "sgen.q_mvar": 0.0,
+   "gen.p_mw": 0.0,
+   "gen.q_mvar": 0.0,
+   "gen.vm_pu": 0.0,
+   "gen.va_degree": 0.0,
+   "shunt.p_mw": 0.0,
+   "shunt.q_mvar": 0.0,
+   "shunt.vm_pu": 0.0
+  }
+ },
+ {
+  "window": "W5",
+  "start": "2016-02-03 20:00",
+  "scenario": "rural_700_north_res",
+  "controllers_dropped": 43,
+  "decommitted_machines_dropped": [],
+  "max_dvm_pu": 0.0,
+  "max_dva_deg": 0.0,
+  "max_dq_gen_mvar": 0.0,
+  "max_dp_gen_mw": 0.0,
+  "slack_q_mvar": [
+   3.044789681450766
+  ],
+  "slack_q_limit_mvar": 1200.0,
+  "gens_in_service": [
+   "G10_bus29",
+   "G3_bus31",
+   "G4_bus32",
+   "G7_bus35",
+   "G9_bus37",
+   "G1_bus38"
+  ],
+  "n_bus": 118,
+  "n_sgen_in_service": 42,
+  "dso_overrides": {
+   "dso_der_scale": {
+    "DSO_3": 2.0
+   },
+   "dso_load_p_scale": {
+    "DSO_3": 2.0
+   }
+  },
+  "path": "export\\snapshots_2026-11-27\\full_W5_20160203-2000_runner.json",
+  "roundtrip_ok": true,
+  "roundtrip_max_dev": {
+   "bus.vm_pu": 0.0,
+   "bus.va_degree": 0.0,
+   "bus.p_mw": 0.0,
+   "bus.q_mvar": 0.0,
+   "line.p_from_mw": 0.0,
+   "line.q_from_mvar": 0.0,
+   "line.p_to_mw": 0.0,
+   "line.q_to_mvar": 0.0,
+   "line.i_from_ka": 0.0,
+   "line.i_to_ka": 0.0,
+   "trafo.p_hv_mw": 0.0,
+   "trafo.q_hv_mvar": 0.0,
+   "trafo.p_lv_mw": 0.0,
+   "trafo.q_lv_mvar": 0.0,
+   "trafo.i_hv_ka": 0.0,
+   "trafo.i_lv_ka": 0.0,
+   "trafo3w.p_hv_mw": 0.0,
+   "trafo3w.q_hv_mvar": 0.0,
+   "trafo3w.p_mv_mw": 0.0,
+   "trafo3w.q_mv_mvar": 0.0,
+   "trafo3w.p_lv_mw": 0.0,
+   "trafo3w.q_lv_mvar": 0.0,
+   "load.p_mw": 0.0,
+   "load.q_mvar": 0.0,
+   "sgen.p_mw": 0.0,
+   "sgen.q_mvar": 0.0,
+   "gen.p_mw": 0.0,
+   "gen.q_mvar": 0.0,
+   "gen.vm_pu": 0.0,
+   "gen.va_degree": 0.0,
+   "shunt.p_mw": 0.0,
+   "shunt.q_mvar": 0.0,
+   "shunt.vm_pu": 0.0
+  }
+ },
+ {
+  "window": "W6",
+  "start": "2016-07-18 14:00",
+  "scenario": "rural_700_north_res",
+  "controllers_dropped": 43,
+  "decommitted_machines_dropped": [
+   {
+    "gen": 7,
+    "name": "G9_bus37",
+    "bus": 37,
+    "trafos": [
+     10
+    ]
+   }
+  ],
+  "max_dvm_pu": 0.0,
+  "max_dva_deg": 0.0,
+  "max_dq_gen_mvar": 0.0,
+  "max_dp_gen_mw": 0.0,
+  "slack_q_mvar": [
+   304.31925428953264
+  ],
+  "slack_q_limit_mvar": 1200.0,
+  "gens_in_service": [
+   "G10_bus29",
+   "G3_bus31",
+   "G4_bus32",
+   "G7_bus35",
+   "G1_bus38"
+  ],
+  "n_bus": 117,
+  "n_sgen_in_service": 42,
+  "dso_overrides": {
+   "dso_der_scale": {
+    "DSO_3": 2.0
+   },
+   "dso_load_p_scale": {
+    "DSO_3": 2.0
+   }
+  },
+  "path": "export\\snapshots_2026-11-27\\full_W6_20160718-1400_runner.json",
+  "roundtrip_ok": true,
+  "roundtrip_max_dev": {
+   "bus.vm_pu": 0.0,
+   "bus.va_degree": 0.0,
+   "bus.p_mw": 0.0,
+   "bus.q_mvar": 0.0,
+   "line.p_from_mw": 0.0,
+   "line.q_from_mvar": 0.0,
+   "line.p_to_mw": 0.0,
+   "line.q_to_mvar": 0.0,
+   "line.i_from_ka": 0.0,
+   "line.i_to_ka": 0.0,
+   "trafo.p_hv_mw": 0.0,
+   "trafo.q_hv_mvar": 0.0,
+   "trafo.p_lv_mw": 0.0,
+   "trafo.q_lv_mvar": 0.0,
+   "trafo.i_hv_ka": 0.0,
+   "trafo.i_lv_ka": 0.0,
+   "trafo3w.p_hv_mw": 0.0,
+   "trafo3w.q_hv_mvar": 0.0,
+   "trafo3w.p_mv_mw": 0.0,
+   "trafo3w.q_mv_mvar": 0.0,
+   "trafo3w.p_lv_mw": 0.0,
+   "trafo3w.q_lv_mvar": 0.0,
+   "load.p_mw": 0.0,
+   "load.q_mvar": 0.0,
+   "sgen.p_mw": 0.0,
+   "sgen.q_mvar": 0.0,
+   "gen.p_mw": 0.0,
+   "gen.q_mvar": 0.0,
+   "gen.vm_pu": 0.0,
+   "gen.va_degree": 0.0,
+   "shunt.p_mw": 0.0,
+   "shunt.q_mvar": 0.0,
+   "shunt.vm_pu": 0.0
+  }
+ }
+]

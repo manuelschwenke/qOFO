@@ -269,3 +269,32 @@ def controllable_transformers(app, *, prefixes: Iterable[str] = ("MT_", "NT_"),
         out += [t for t in get_all(app, "ElmTr3")
                 if t.loc_name.startswith("NC3W_")]
     return sorted(out, key=lambda o: o.loc_name)
+
+
+def seed_ntapcmd_from_loadflow(app) -> List:
+    """Seed every tap DSL's ``ntapcmd`` with its transformer's load-flow tap.
+
+    The DSL initialises at its stored command (``inc(x1)=ntapcmd``,
+    ``inc(nntapin)=ntapcmd``), not at the load-flow tap.  After a sync has
+    moved taps, an unseeded block snaps the transformer back to the old
+    position at t = 0 (found 2026-11-27 in the PF resync: 0.06-0.12 pu
+    flat-run drift).  :func:`apply_to_trafo` seeds the same way when it builds
+    a block.  Returns ``(trafo, old ntapcmd, tap)`` per transformer, with
+    ``None`` where a transformer has no tap DSL.
+    """
+    comps = {c.loc_name: c for c in get_all(app, "ElmComp")}
+    rows = []
+    for trf in controllable_transformers(app):
+        comp = comps.get(f"{COMP_PREFIX}{trf.loc_name}")
+        ctrl = None if comp is None else next(
+            (d for d in comp.GetContents()
+             if d.GetClassName() == "ElmDsl" and d.loc_name == DSL_ELEMENT_NAME), None)
+        if ctrl is None:
+            rows.append((trf.loc_name, None, None))
+            continue
+        attr = "nntap" if trf.GetClassName() == "ElmTr2" else "n3tap_h"
+        tap = float(trf.GetAttribute(attr))
+        old = float(ctrl.GetAttribute("params:0"))
+        set_tap_params(ctrl, ntapcmd=tap, tmech_s=float(ctrl.GetAttribute("params:1")))
+        rows.append((trf.loc_name, old, tap))
+    return rows

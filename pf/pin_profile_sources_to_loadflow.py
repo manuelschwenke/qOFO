@@ -169,7 +169,14 @@ def main(argv=None) -> int:
             continue
         n = len(icol)
         new_icol = [UNITY_CHANNEL] * n
-        new_afac = [float(pq[0]), float(pq[1])] + [1.0] * (n - 2)
+        p_val = float(pq[0])
+        if owner.GetClassName() == "ElmGenstat":
+            # A DER source drives WTGWGO_A.Pref_in in pu of the park rating
+            # (profile_playback: afac = base_p_mw / sn), not MW.  Writing MW
+            # here saturated every pinned park at full output (found
+            # 2026-11-27, PF resync: WP_TSO_s0_b18 230 -> 508 MW in a flat run).
+            p_val = p_val / float(owner.GetAttribute("sgn"))
+        new_afac = [p_val, float(pq[1])] + [1.0] * (n - 2)
         plan.append({"full_name": src.GetFullName(), "loc_name": src.loc_name,
                      "owner": owner.loc_name, "owner_class": owner.GetClassName(),
                      "icol": icol, "afac": afac,

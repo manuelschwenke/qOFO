@@ -1033,6 +1033,39 @@ def _outserv_removed_machines(ctx: SyncContext) -> None:
             ctx.set_attr(term, "outserv", 1, label=tname)
 
 
+def _inserv_present_machine_chains(ctx: SyncContext) -> None:
+    """Return the step-up chain of every machine the snapshot keeps in service.
+
+    :func:`_outserv_removed_machines` takes a removed machine's step-up
+    transformer and 10.5 kV terminal out of service.  Under the merit-order
+    unit commitment (2026-10-31) a machine decommitted in one window is
+    committed in the next (G9: off in W1, W2, W6, on in W3-W5), and
+    :func:`sync_gen_dispatch` restores only the ``ElmSym``.  This restores the
+    terminal and the transformer(s) feeding it; ``set_attr`` records nothing
+    where they are in service already.  Added 2026-11-27 (PF resync).
+    """
+    sym_by_name = {m.loc_name: m for m in _network_all(ctx, "ElmSym")}
+    tr2 = _network_all(ctx, "ElmTr2")
+    for _key, rec in sorted(ctx.doc["model"]["gen"].items(),
+                            key=lambda kv: int(kv[0])):
+        if not rec["in_service"]:
+            continue
+        mach = sym_by_name.get(machine_template_name(rec))
+        if mach is None:
+            continue   # sync_gen_dispatch has raised for this already
+        cub = mach.GetAttribute("bus1")
+        term = cub.cterm if cub is not None else None
+        if term is None:
+            continue
+        ctx.set_attr(term, "outserv", 0, label=term.loc_name)
+        for tr in tr2:
+            for side in ("bushv", "buslv"):
+                c = tr.GetAttribute(side)
+                if c is not None and c.cterm is not None \
+                        and c.cterm.loc_name == term.loc_name:
+                    ctx.set_attr(tr, "outserv", 0, label=tr.loc_name)
+
+
 def _sync_station_controller(
     ctx: SyncContext,
     obj,
@@ -1411,6 +1444,7 @@ def sync_full(ctx: SyncContext) -> None:
     _outserv_parent_load_copies(ctx)
     sync_gen_dispatch(ctx, rebase_terminals=False)
     _sync_retained_taps(ctx)
+    _inserv_present_machine_chains(ctx)
     _outserv_removed_machines(ctx)
     _sync_static_generators(
         ctx,

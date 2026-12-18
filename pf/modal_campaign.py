@@ -16,9 +16,19 @@ process):
 
 Always at the end (M6): re-sync W1 and dry-run it.
 
+Since 2026-11-27 (PF resync to the current study network): ``--project``
+selects the PF project (default: the September model ``qOFO\\IEEE39_qOFO``),
+``--campaign-dir`` the output folder, ``--snapshots runner`` the runner
+snapshots of ``export/runner_snapshots.py`` (``export/snapshots_2026-11-27``),
+and every sync is followed by ``pf/pin_profile_sources_to_loadflow.py`` so the
+load and DER-P profile sources sit on the synced load flow.
+
 Usage::
 
     python -m pf.modal_campaign W2 W3 W4 W5 W6 [--reanalyse W1]
+    python -m pf.modal_campaign W1 W2 W3 W4 W5 W6 --snapshots runner
+        --project "qOFO\\IEEE39_qOFO_resync_20261127"
+        --campaign-dir results/screening/modal_campaign_2026-11-27
 
 Author: Manuel Schwenke / Claude Code (2026-09-23)
 """
@@ -45,6 +55,18 @@ SNAPSHOTS = {
     "W5": "full_at20160203-2000_20160203-2000_dso3x2.json",
     "W6": "full_at20160718-1400_20160718-1400_dso3x2.json",
 }
+RUNNER_SNAPSHOT_DIR = Path("export") / "snapshots_2026-11-27"
+DEFAULT_PROJECT = r"qOFO\IEEE39_qOFO"
+
+
+def snapshot_path(window: str, which: str) -> str:
+    """Repo-relative snapshot of ``window``: the September set or the runner set."""
+    if which == "september":
+        return str(Path("export") / "snapshots" / SNAPSHOTS[window])
+    hits = sorted((REPO / RUNNER_SNAPSHOT_DIR).glob(f"full_{window}_*_runner.json"))
+    if len(hits) != 1:
+        raise RuntimeError(f"{window}: expected one runner snapshot, found {hits}")
+    return str(RUNNER_SNAPSHOT_DIR / hits[0].name)
 
 
 def _run(args: List[str], log: Path) -> int:
@@ -63,9 +85,11 @@ def sync_counts(log: Path) -> Dict[str, int]:
     return out
 
 
-def sync(window: str, folder: Path, tag: str = "") -> Dict[str, Dict[str, int]]:
-    snap = str(Path("export") / "snapshots" / SNAPSHOTS[window])
-    base = ["-m", "pf.pf_sync", snap, "--phase", "full", "--study-case", "02_RMS_CoSim"]
+def sync(window: str, folder: Path, tag: str = "", *, project: str = DEFAULT_PROJECT,
+         which: str = "september", pin: bool = False) -> Dict[str, Dict[str, int]]:
+    snap = snapshot_path(window, which)
+    base = ["-m", "pf.pf_sync", snap, "--phase", "full", "--study-case", "02_RMS_CoSim",
+            "--project", project]
     s_log, d_log = folder / f"sync{tag}.log", folder / f"dryrun{tag}.log"
     if _run(base, s_log):
         raise RuntimeError(f"{window}: sync failed, see {s_log}")
@@ -75,6 +99,12 @@ def sync(window: str, folder: Path, tag: str = "") -> Dict[str, Dict[str, int]]:
     moved = {k: v for k, v in res["dryrun"].items() if k != "unchanged" and v}
     if moved or not res["dryrun"]:
         raise RuntimeError(f"{window}: dry-run after sync is not clean: {res['dryrun']}")
+    if pin:
+        p_log = folder / f"pin{tag}.log"
+        if _run(["-m", "pf.pin_profile_sources_to_loadflow", "--project", project,
+                 "--study-case", "02_RMS_CoSim"], p_log):
+            raise RuntimeError(f"{window}: profile pin failed, see {p_log}")
+        res["pin"] = "ok"
     return res
 
 
@@ -108,26 +138,34 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("windows", nargs="*")
     ap.add_argument("--reanalyse", nargs="*", default=[],
                     help="windows whose latest folder only needs the offline analysis")
+    ap.add_argument("--project", default=DEFAULT_PROJECT)
+    ap.add_argument("--campaign-dir", type=Path, default=CAMPAIGN)
+    ap.add_argument("--snapshots", choices=("september", "runner"), default="september")
     args = ap.parse_args(argv)
-    record = {"started": datetime.now().isoformat(timespec="seconds"), "windows": {}}
+    campaign = args.campaign_dir if args.campaign_dir.is_absolute() else REPO / args.campaign_dir
+    campaign.mkdir(parents=True, exist_ok=True)
+    pin = args.snapshots == "runner"
+    record = {"started": datetime.now().isoformat(timespec="seconds"), "windows": {},
+              "project": args.project, "snapshots": args.snapshots, "campaign_dir": str(campaign)}
     rc = 0
     try:
         for w in args.reanalyse:
-            wdir = latest(CAMPAIGN / w)
+            wdir = latest(campaign / w)
             code = _run(["-m", "analysis.modal_observability", str(wdir)],
                         wdir / "observability_console.log")
             record["windows"][w] = {"window_dir": str(wdir), "observability_rc": code}
             if code:
                 raise RuntimeError(f"{w}: observability failed")
         for w in args.windows:
-            folder = CAMPAIGN / w
+            folder = campaign / w
             folder.mkdir(parents=True, exist_ok=True)
-            counts = sync(w, folder)
+            counts = sync(w, folder, project=args.project, which=args.snapshots, pin=pin)
             print(f"[campaign] {w} sync {counts}", flush=True)
-            snap = str(Path("export") / "snapshots" / SNAPSHOTS[w])
+            snap = snapshot_path(w, args.snapshots)
             code = _run(["-m", "pf.modal_window", "--window", w, "--snapshot", snap,
                          "--sync-log", str(folder / "sync.log"),
-                         "--dryrun-log", str(folder / "dryrun.log")],
+                         "--dryrun-log", str(folder / "dryrun.log"),
+                         "--project", args.project, "--campaign-dir", str(campaign)],
                         folder / "modal_window_console.log")
             wdir = latest(folder)
             stops = check_window(wdir) + ([f"modal_window rc {code}"] if code else [])
@@ -152,14 +190,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         # M6: leave the project as found -- W1 synced and verified.
         if args.windows:
             try:
-                record["final_W1"] = sync("W1", CAMPAIGN / "W1", tag="_final")
+                (campaign / "W1").mkdir(parents=True, exist_ok=True)
+                record["final_W1"] = sync("W1", campaign / "W1", tag="_final",
+                                          project=args.project, which=args.snapshots, pin=pin)
                 print(f"[campaign] final W1 re-sync {record['final_W1']}", flush=True)
             except Exception as exc:
                 record["final_W1_error"] = f"{type(exc).__name__}: {exc}"
                 print(f"[campaign] FINAL W1 RE-SYNC FAILED: {exc}", flush=True)
                 rc = 3
         record["finished"] = datetime.now().isoformat(timespec="seconds")
-        out = CAMPAIGN / f"campaign_{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
+        out = campaign / f"campaign_{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
         out.write_text(json.dumps(record, indent=1), encoding="utf-8")
         print(f"[campaign] record -> {out}", flush=True)
     return rc

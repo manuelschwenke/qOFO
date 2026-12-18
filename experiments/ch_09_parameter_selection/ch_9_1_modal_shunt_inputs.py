@@ -18,9 +18,14 @@ the second).  ``analysis.modal_observability.shunt_inputs`` checks the PF
 admittance scale per terminal and the bank data PF vs thesis, and fails on a
 mismatch.
 
+2026-11-27: ``--campaign-dir`` points the run at another modal campaign (the
+re-run on the resynced PowerFactory copy, whose banks sit at the thesis
+placement already); the window folders are then the latest per window.
+
 Usage::
 
     python -m experiments.ch_09_parameter_selection.ch_9_1_modal_shunt_inputs [--workers 3]
+    python -m experiments.ch_09_parameter_selection.ch_9_1_modal_shunt_inputs         --campaign-dir results/screening/modal_campaign_2026-11-27
 
 Author: Manuel Schwenke / Claude Code (2026-11-02)
 """
@@ -51,10 +56,25 @@ T_D_SHUNT = 1.0          # command-to-action delay, as for every non-tap actuato
 T_STS = 20.0
 
 
-def _one(window: str, out: str) -> str:
+def _one(window: str, window_dir: str, out: str) -> str:
     from analysis import modal_observability as mo
-    mo.run_shunts(CAMPAIGN / window / WINDOWS[window], Path(out), ode_check=True)
+    mo.run_shunts(Path(window_dir), Path(out), ode_check=True)
     return window
+
+
+def _window_dirs(campaign: Path, windows) -> dict:
+    """Window folder per window: the 2026-09-23 stamps for the default campaign,
+    else the latest stamped folder of each window."""
+    if Path(campaign) == CAMPAIGN:
+        return {w: CAMPAIGN / w / WINDOWS[w] for w in windows}
+    out = {}
+    for w in windows:
+        dirs = sorted(d for d in (Path(campaign) / w).iterdir()
+                      if d.is_dir() and (d / "window_state.json").exists())
+        if not dirs:
+            raise FileNotFoundError(f"no window folder with window_state.json under {campaign / w}")
+        out[w] = dirs[-1]
+    return out
 
 
 def _mode_of(run_dir: Path, re_: float, im_: float) -> dict:
@@ -67,10 +87,10 @@ def _mode_of(run_dir: Path, re_: float, im_: float) -> dict:
             "dominant_object": str(r["dominant_object"]).split("\\")[-1]}
 
 
-def aggregate(root: Path) -> pd.DataFrame:
+def aggregate(root: Path, wdirs: dict) -> pd.DataFrame:
     rows = []
-    for w, stamp in WINDOWS.items():
-        state = json.loads((CAMPAIGN / w / stamp / "window_state.json").read_text(encoding="utf-8"))
+    for w, wdir in wdirs.items():
+        state = json.loads((Path(wdir) / "window_state.json").read_text(encoding="utf-8"))
         df = pd.read_csv(root / w / "pairs.csv")
         for (case, cls), x in df.groupby(["droop_case", "input_class"]):
             r = x.loc[x["Ts_abs_s"].idxmax()]
@@ -126,8 +146,14 @@ def write_summary(root: Path, agg: pd.DataFrame, chk: pd.DataFrame) -> None:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--workers", type=int, default=3)
+    ap.add_argument("--campaign-dir", type=Path, default=CAMPAIGN,
+                    help="modal campaign folder (default: the 2026-09-23 campaign)")
     add_run_arguments(ap)
     args = ap.parse_args(argv)
+    campaign = args.campaign_dir if args.campaign_dir.is_absolute() else PROJECT_ROOT / args.campaign_dir
+    wdirs = _window_dirs(campaign, list(WINDOWS))
+    lin = ("PowerFactory modal campaign 2026-09-23 (qOFO_2027 commit 781a819)"
+           if campaign == CAMPAIGN else f"PowerFactory modal campaign {campaign}")
     # each worker's eigen-decomposition stays on a few BLAS threads
     for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         os.environ.setdefault(k, "4")
@@ -138,15 +164,16 @@ def main(argv=None) -> int:
                         "inputs": "MSC and MSR of DSO_1..DSO_4, one step of 25 Mvar",
                         "placement": "MSR tertiary of coupler 0, MSC of coupler 1 (thesis)",
                         "bands": "1e-3 pu, 1 Mvar", "T_d_shunt_s": T_D_SHUNT,
-                        "linearisations": "PowerFactory modal campaign 2026-09-23 "
-                                          "(qOFO_2027 commit 781a819)"},
-            time_series="operating windows W1-W6 (snapshots export/snapshots/*_dso3x2.json)",
+                        "linearisations": lin,
+                        "window_dirs": {w: str(d) for w, d in wdirs.items()}},
+            time_series=("operating windows W1-W6 (snapshots export/snapshots/*_dso3x2.json)"
+                         if campaign == CAMPAIGN else "operating windows W1-W6 (runner snapshots export/snapshots_2026-11-27/full_W*_runner.json)"),
             note=args.note, tag=args.tag) as run:
         with ProcessPoolExecutor(max_workers=args.workers) as ex:
-            futs = [ex.submit(_one, w, str(run.path(w))) for w in WINDOWS]
+            futs = [ex.submit(_one, w, str(wdirs[w]), str(run.path(w))) for w in WINDOWS]
             for f in futs:
                 print(f"[shunt] {f.result()} done", flush=True)
-        agg = aggregate(run.root)
+        agg = aggregate(run.root, wdirs)
         agg.to_csv(run.path("residue_settling_shunt.csv"), index=False)
         chk = checks(run.root)
         chk.to_csv(run.path("checks.csv"), index=False)

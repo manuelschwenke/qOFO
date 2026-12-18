@@ -62,8 +62,9 @@ from pf.naming import build_name_map  # noqa: E402
 from pf.screening import (  # noqa: E402
     COMMOD_PARTICIPATION_OPTS, RMS_STUDY_CASE, ScreeningContext, cmd_modal,
 )
-from pf.session import PFSessionError, connect, get_all  # noqa: E402
+from pf.session import DEFAULT_PROJECT_PATH, PFSessionError, connect, get_all  # noqa: E402
 from pf.tap_ctrl import DSL_NAME as TAPCTRL_TYPE  # noqa: E402
+from pf.tap_ctrl import seed_ntapcmd_from_loadflow  # noqa: E402
 from pf.wecc_apply import (  # noqa: E402
     QVPRE_ELEMENT_NAME, QVPRE_PARAM_ORDER, QV_SLOPE_PU_DEFAULT, set_qv_params,
 )
@@ -407,21 +408,23 @@ def write_report(folder: Path, state: Dict[str, Any]) -> None:
 
 def run_window(window: str, snapshot: Path, *, db_wide: float = DB_WIDE_PU,
                sync_log: Optional[Path] = None, dryrun_log: Optional[Path] = None,
-               disable_taps: bool = True, residue_runs: bool = True) -> int:
+               disable_taps: bool = True, residue_runs: bool = True,
+               project: str = DEFAULT_PROJECT_PATH,
+               campaign_dir: Path = CAMPAIGN) -> int:
     import hashlib
     import pandas as pd
     from analysis import modal_reduce
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    folder = CAMPAIGN / window / stamp
+    folder = Path(campaign_dir) / window / stamp
     folder.mkdir(parents=True, exist_ok=True)
     doc = load_snapshot(snapshot)
     state: Dict[str, Any] = {
-        "window": window, "stamp": stamp, "snapshot": str(snapshot),
+        "window": window, "stamp": stamp, "snapshot": str(snapshot), "project": project,
         "sha256": hashlib.sha256(Path(snapshot).read_bytes()).hexdigest(),
         "sync": parse_sync_log(sync_log), "dryrun": parse_sync_log(dryrun_log),
     }
-    app = connect(study_case=RMS_STUDY_CASE)
+    app = connect(project, study_case=RMS_STUDY_CASE)
     ctx = ScreeningContext(app)
     mod = app.GetFromStudyCase("ComMod")
     commod_keys = ["dirMatl"] + [k for k, _ in COMMOD_PARTICIPATION_OPTS]
@@ -443,6 +446,12 @@ def run_window(window: str, snapshot: Path, *, db_wide: float = DB_WIDE_PU,
         print(f"[window {window}] before any change: {agg}")
 
         state["reanchor"] = reanchor(parks)
+        # Tap DSLs initialise at their stored command, not at the load-flow
+        # tap; seed them so the taps-in-service runs start at the synced point
+        # (2026-11-27).  Seeding writes the correct value and is not restored.
+        seeded = seed_ntapcmd_from_loadflow(app)
+        state["taps_seeded"] = [r for r in seeded
+                                if r[1] is not None and abs(r[1] - r[2]) > 1e-9]
         app.ClearOutputWindow()
         ctx.initialise()
         state["init_anchored"] = check_init(app, parks)
@@ -472,7 +481,7 @@ def run_window(window: str, snapshot: Path, *, db_wide: float = DB_WIDE_PU,
             app.ClearOutputWindow()
             ctx.initialise()
             init = check_init(app, parks, db=db)
-            out_dir = (REPO / "results" / "screening" / f"{window}_{case}"
+            out_dir = (Path(campaign_dir) / "_runs" / f"{window}_{case}"
                        / datetime.now().strftime("%Y%m%d-%H%M%S"))
             out_dir.mkdir(parents=True, exist_ok=True)
             cmd_modal(ctx, out_dir, participation=True, window=window, droop_case=case)
@@ -492,7 +501,7 @@ def run_window(window: str, snapshot: Path, *, db_wide: float = DB_WIDE_PU,
                 for p in parks:
                     p["pre"].SetAttribute("params:3", float(db))
                 ctx.initialise()
-                out_dir = (REPO / "results" / "screening" / f"{window}_{case}_tapsin"
+                out_dir = (Path(campaign_dir) / "_runs" / f"{window}_{case}_tapsin"
                            / datetime.now().strftime("%Y%m%d-%H%M%S"))
                 out_dir.mkdir(parents=True, exist_ok=True)
                 cmd_modal(ctx, out_dir, participation=True, window=window,
@@ -539,9 +548,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                          "by analysis/modal_observability.py")
     ap.add_argument("--restore", type=Path, metavar="ORIGINALS_JSON",
                     help="only restore QVPRE params and TAPCTRL flags from a file")
+    ap.add_argument("--project", default=DEFAULT_PROJECT_PATH,
+                    help="PF project (default: the September model)")
+    ap.add_argument("--campaign-dir", type=Path, default=CAMPAIGN)
     args = ap.parse_args(argv)
     if args.restore:
-        app = connect(study_case=RMS_STUDY_CASE)
+        app = connect(args.project, study_case=RMS_STUDY_CASE)
         res = restore(app, json.loads(args.restore.read_text(encoding="utf-8")))
         print(json.dumps(res, indent=1, default=str))
         return 0 if res["ok"] else 3
@@ -550,7 +562,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     return run_window(args.window, args.snapshot, db_wide=args.db_wide,
                       sync_log=args.sync_log, dryrun_log=args.dryrun_log,
                       disable_taps=not args.keep_taps,
-                      residue_runs=not args.no_residue_runs)
+                      residue_runs=not args.no_residue_runs,
+                      project=args.project, campaign_dir=args.campaign_dir)
 
 
 if __name__ == "__main__":

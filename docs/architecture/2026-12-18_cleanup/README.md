@@ -1,8 +1,9 @@
 # Codebase cleanup for thesis reproducibility: proposal
 
-- **Date:** 2026-12-18. **Status:** Phase 0 done on 2026-12-18, except item 3a, which awaits the author's
-  approval. The work so far: merges `971c8cf` and `22d57dc`, tag `pre-cleanup-2026-12-18`, branch
-  `cleanup/thesis-repro`. Phases 1–4 are proposals. No code has changed beyond the merges.
+- **Date:** 2026-12-18. **Status (2026-12-20):** Phase 0 done (merges `971c8cf`, `22d57dc`; item 3a = `8636ad9`;
+  `main` and tag `pre-cleanup-2026-12-18` pushed). Decisions D1–D8 answered. Phase 1 in progress on branches
+  `cleanup/phase1` (batch 1, module deletion) and `cleanup/phase1-b2` (D6, D7); see
+  `docs/daily_log/12_2026/2026-12-20_cleanup_phase1.md`.
 - **Base:** qOFO `main` = daaa8af (2026-11-29), thesis `Z:\latex_diss_clone` = 02b48ddb (2026-11-29).
 - **Goal:** a codebase that contains what the methods and results of the thesis need, is easy to read, and
   reproduces every result of record.
@@ -93,6 +94,16 @@ Every deletion below is therefore gated by tests and regression runs (Section 5)
 
 ### 2.3 Configuration (`configs/config.py`: 257 fields, 2,861 lines)
 
+> **Correction, 2026-12-20: the counts below are wrong for variant-specific fields.**
+> - They come from the top-level `config.json` of each run, which records only the base configuration.
+> - The variant overrides (`variants.py`, `run_case1.VARIANTS`) are stored per variant in
+>   `<run>/<variant>/config_repr.txt`, and those files were not read.
+> - Examples of fields the thesis uses but §C2 lists as never switched on: `svr_sts_access` (SVR+),
+>   `central_coupler_dip_hold` and `central_lambda_target` (CEN), the SVR gains of Case 1.
+> - The interactive script `run_multi_system_ofo.py` switches on further §C2 features: the live plots,
+>   `run_stability_analysis`, `warmup_s`.
+> - §C is being recomputed from the per-variant files (`config_usage_variants.py`). No §C2 feature was deleted.
+
 | | Fields |
 |---|---:|
 | Set away from the default by at least one run (including `result_dir`, `verbose`) | 57 |
@@ -171,7 +182,7 @@ gives identical results. This is **not yet tested**.
    into `main`.
 2. Merge `res/ch11-k3-gv-2026-11-26` into `main`. For `opf_rect.py`, take `main`'s version.
 3. Leave the other 17 branches untouched.
-3a. (Found during Phase 0; needs the author's approval.) Commit the MC evaluation code to `main`:
+3a. (Found during Phase 0; done 2026-12-20 as `8636ad9`, approved by the author.) Commit the MC evaluation code to `main`:
    - the `metrics_case2.py` addition from `F:\qOFO_cen_eval`;
    - `evaluate_mc_wu.py` as the new `evaluate_mc.py`. It is a superset of `main`'s version: its defaults
      (warm-up 0, no `--osc-observation`) keep the old behaviour, plus the \bar{U}_Q^{IBG} columns.

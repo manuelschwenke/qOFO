@@ -5,15 +5,16 @@ MIQP Solver Module
 This module provides the Mixed-Integer Quadratic Programme (MIQP) solver
 interface for the OFO controllers.
 
-The solver uses CVXPY with SCIP as the backend for mixed-integer problems.
+The solver uses CVXPY with Gurobi as the backend for mixed-integer problems
+(SCIP as a fallback on hosts without a Gurobi licence).
 
 The MIQP problem solved at each OFO iteration is:
 
-    σ^k = argmin  g(w, z, Δs)
-           w,z,Δs
+    σ^k = argmin  g(w, z)
+           w,z
 
 where:
-    g = w^T G_w w + ∇f^T H̃ w + z^T G_z z
+    g = w^T G_w w + ∇f^T w + z^T G_z z
 
 subject to:
     αw ∈ [u_LL - u^k, u_UL - u^k]             (input constraints)
@@ -21,10 +22,32 @@ subject to:
     z ≥ 0                                      (slack non-negativity)
     w_i ∈ ℤ                                    (integer variables)
 
+∇f is the feedback gradient with respect to the inputs (∇_u^fb Φ(k) in [1]).
+α scales only the continuous part of w; the integer steps w_i are whole steps
+and are not scaled. With α = 1, as in every run of the dissertation, this is
+the MIQP of [1], Chapter 4 (eq:ofo_miqp).
+
+The file contains two dataclasses, one class and two functions:
+- MIQPResult: An immutable dataclass containing the solution and solver status.
+- MIQPProblem: Contains all data needed for the MIQP formulation. The data is then used in
+  _solve_qp or _solve_miqp of the MIQPSolver class.
+- MIQPSolver: Contains multiple solvers (e.g. Gurobi) and provides the interface between
+  MIQPProblem and the actual solver.
+- build_miqp_problem: Builds an MIQPProblem from the controller data (weights, sensitivities,
+  bounds).
+- _assert_finite_problem_data: Checks that no NaN or Inf reaches the solver.
+
+
 References
 ----------
-[1] Schwenke et al., PSCC 2026, Section III (Optimisation Formulation)
-[2] CVXPY Documentation: https://www.cvxpy.org/
+[1] M. Schwenke, "Coordinated Reactive Power and Voltage Control across Operator Boundaries:
+    Mixed-Integer Online Feedback Optimisation for Transmission and Sub-Transmission Systems",
+    Dissertation, Technische Universität Darmstadt, 2027, Chapter 4.
+[2] M. Schwenke, "Closed-Loop Voltage and Reactive Power Control in Transmission Systems with
+    Support from Sub-Transmission Systems", Cigré Energy Forum 2026, Calgary, Canada,
+    September 2026, Study Committee C2, Paper 10182.
+[3] Schwenke et al., PSCC 2026, Section III (Optimisation Formulation)
+[4] CVXPY Documentation: https://www.cvxpy.org/
 
 Author: Manuel Schwenke
 Date: 2025-02-05
@@ -89,9 +112,19 @@ class MIQPProblem:
     """
     MIQP problem formulation for a single OFO iteration.
     
-    This class encapsulates all data required to formulate the MIQP problem
-    at iteration k. The problem structure follows Equations (23)-(27) from
-    the PSCC 2026 paper.
+    This class contains all data required to formulate the MIQP problem
+    at iteration k: the step problem of the dissertation [1], Chapter 4,
+    section "The Complete MIQP" (eq:ofo_miqp); see also [2]. It is the
+    continuous step problem (eq:ofo_qp) with the step split into a
+    continuous and an integer block, w = (w_c, w_i) (eq:ofo_step_partition).
+
+    Symbols in [1]: G_w and G_z are the weights of the step objective
+    (eq:ofo_qp_objective), grad_f is the feedback gradient ∇_u^fb Φ(k) and
+    H_tilde is the sensitivity matrix H. The tap rate limit and the holding
+    time of eq:ofo_miqp enter through u_lower and u_upper, which the
+    controller sets before each solve. alpha scales only the continuous
+    block. With alpha = 1 and the usage weight g_u = 0 of build_miqp_problem,
+    as in every run of the dissertation, the problem is exactly eq:ofo_miqp.
     
     Attributes
     ----------
@@ -281,20 +314,13 @@ class MIQPSolver:
     
     # Solver preference order for MIQP problems.
     #
-    # 2026-07-17: 'SCIP' everywhere while the Gurobi licence was missing on
-    # the PF host (GurobiError: HostID mismatch).
-    #
-    # 2026-07-21: Gurobi licensed on this host (academic, verified to solve
-    # 1000 continuous + 100 integer to `optimal`), and SCIP was measured
-    # returning **`optimal_inaccurate` on 54 of 60 DSO solves** at
-    # mip_gap=1e-6 / time_limit=60 s.  That matters beyond solution quality:
-    # an inaccurately solved MIQP makes the map measurement -> u effectively
-    # discontinuous, so two plants agreeing to 1e-5 pu can still take
-    # different *integer* (tap) decisions -- which was corrupting the Gate-E
-    # static-vs-RMS comparison.  SCIP is retained as a fallback so the code
-    # still runs on a host without a licence, but results from the two
-    # solvers are NOT comparable: anything published under the SCIP-only
-    # regime needs re-running.
+    # Gurobi first: SCIP returned `optimal_inaccurate` on 54 of 60 DSO solves
+    # (mip_gap=1e-6, time_limit=60 s). An inaccurately solved MIQP makes the
+    # map measurement -> u effectively discontinuous, so two plants agreeing
+    # to 1e-5 pu can still take different integer (tap) decisions. SCIP is
+    # kept as a fallback for hosts without a Gurobi licence, but results of
+    # the two solvers are not comparable. All results of the dissertation use
+    # Gurobi (with Threads=1, see _solve_miqp).
     MIQP_SOLVERS = ['GUROBI', 'SCIP']  # ['SCIP', 'MOSEK', 'GUROBI', 'ECOS_BB']
 
     # Solver preference order for QP problems (continuous only)
@@ -325,7 +351,7 @@ class MIQPSolver:
         verbose : bool, optional
             Whether to print solver output (default: False).
         time_limit_s : float, optional
-            Maximum solver time in seconds (default: 60.0).
+            Maximum solver time in seconds (default: 30.0).
         mip_gap : float, optional
             Relative MIP gap tolerance (default: 1e-4).
         """
@@ -446,13 +472,13 @@ class MIQPSolver:
         # Constraints
         constraints = []
 
-        # Input constraints (Equation 24): αw ∈ [u_LL - u^k, u_UL - u^k]
+        # Input constraints (eq:ofo_input_constraints in [1]): αw ∈ [u_LL - u^k, u_UL - u^k]
         w_lower = (problem.u_lower - problem.u_current) / alpha
         w_upper = (problem.u_upper - problem.u_current) / alpha
         constraints.append(w >= w_lower)
         constraints.append(w <= w_upper)
 
-        # Output constraints (Equation 25)
+        # Output constraints (eq:ofo_output_constraints in [1])
         Hw = alpha * (problem.H_tilde @ w)
         y_error_lower = problem.y_lower - problem.y_current
         y_error_upper = problem.y_upper - problem.y_current
@@ -883,7 +909,8 @@ def build_miqp_problem(
     g_z_vec = np.broadcast_to(np.asarray(g_z, dtype=np.float64), (n_outputs,)).copy()
     G_z = np.diag(g_z_vec)
 
-    # Modified gradient: continuous get α·g_u, integer get plain g_u
+    # Modified gradient: continuous get alpha·g_u, integer get plain g_u
+    # In the version used in the dissertation, alpha = 1 and therefore they are the same.
     grad_f_mod = grad_f.copy()
     grad_f_mod[continuous_mask] += 2.0 * alpha * g_u_vec[continuous_mask] * u_current[continuous_mask]
     grad_f_mod[~continuous_mask] += 2.0 * g_u_vec[~continuous_mask] * u_current[~continuous_mask]

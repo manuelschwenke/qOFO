@@ -1,0 +1,74 @@
+# infrastructure
+experiments/thesis_runs.py
+experiments/run_multi_system_ofo.py
+# Ch 7 setup / benchmark
+experiments/ch_08_setup/reference_period/characterise_reference_period.py
+experiments/ch_08_setup/network_scarcity/screen_network.py
+experiments/ch_08_setup/network_scarcity/report_screen.py
+experiments/ch_08_setup/network_scarcity/g1_operability.py
+analysis/annual_dso_pq_characterization.py
+# Appendix B (ch:app_benchmarks:dso, tab:app:dso:simbench): cited in a "% SOURCES" comment, added 2026-12-18
+analysis/simbench_hv_benchmark.py
+# Ch 8 timescales, weights, deadband
+experiments/ch_09_parameter_selection/ch_9_1_modal_shunt_inputs.py
+analysis/modal_observability.py
+experiments/ch_09_parameter_selection/ch_9_17_procedure_v5.py
+experiments/ch_09_parameter_selection/ch_9_18_followups_v5.py
+experiments/ch_09_parameter_selection/ch_9_4_deadband.py
+# Ch 9 Case 1
+experiments/ch_10_case1_svr/run_case1.py
+experiments/ch_10_case1_svr/report_case1.py
+experiments/ch_10_case1_svr/figures_case1.py
+# Ch 10 Case 2
+experiments/ch_11_case2_multisystem/ref/run_ref.py
+experiments/ch_11_case2_multisystem/ref/figures_ref.py
+experiments/ch_11_case2_multisystem/ref/figure_scarcity_sld.py
+experiments/ch_11_case2_multisystem/ref/cair_arms_eval.py
+experiments/ch_11_case2_multisystem/mc/run_mc.py
+experiments/ch_11_case2_multisystem/mc/evaluate_mc.py
+experiments/ch_11_case2_multisystem/mc/merge_mc.py
+experiments/ch_11_case2_multisystem/metrics_case2.py
+# Ch 11 sensitivity study
+experiments/ch_11_case2_multisystem/ref/k3_tert_queue.py
+experiments/ch_11_case2_multisystem/ref/k3_tert_sweep_eval.py
+experiments/ch_11_case2_multisystem/ref/k3_tert_taps.py
+experiments/ch_11_case2_multisystem/ref/tert_remote.py
+experiments/ch_12_case3_sts_support/k3_swp2.py
+experiments/ch_12_case3_sts_support/k3_swp2_cap.py
+experiments/ch_12_case3_sts_support/k3_swp2_real.py
+experiments/ch_12_case3_sts_support/k3_swp2_reach.py
+experiments/ch_12_case3_sts_support/k3_swp2_tapstep.py
+experiments/ch_12_case3_sts_support/k3_rob.py
+experiments/ch_12_case3_sts_support/k3_gv.py
+experiments/ch_12_case3_sts_support/k3_gv_eval.py
+experiments/ch_12_case3_sts_support/k3_gv_static.py
+experiments/ch_12_case3_sts_support/k3_cap.py
+experiments/ch_12_case3_sts_support/k3_cost.py
+experiments/ch_12_case3_sts_support/k3_ops.py
+experiments/ch_12_case3_sts_support/sts_boundary.py
+# modules imported by thesis-side data scripts
+experiments.ch_11_case2_multisystem.ref.scenarios
+experiments.helpers.records
+network.zone_partition
+core.actuator_bounds
+tuning._sim_loader
+tuning.runner
+tuning.metrics
+tuning._io
+tuning.scenarios_mc_v2
+tuning.parameters
+configs.paramsets
+controller.joint_cair
+# added after reading the Ch 8 sources
+pf/modal_campaign.py
+pf/pf_parity.py
+experiments/ch_09_parameter_selection/ch_9_1_ninner_isolated_sts.py
+experiments/ch_09_parameter_selection/ch_9_3_stage2_screen.py
+experiments/ch_09_parameter_selection/ch_9_3_select.py
+export/make_snapshots.py
+# added 2026-12-18 after Phase 0 (resync code of record of Experiment A)
+pf/resync_structure_20261127.py
+pf/validity_window_20261127.py
+pf/relax_governors_20261127.py
+pf/pin_profile_sources_to_loadflow.py
+export/runner_snapshots.py

@@ -28,5 +28,7 @@ You are my research assistant for PhD project on hierarchical / multi-zone react
 4. Risks / unresolved points. 
 
 **Development environment:**
-- Python: `C:\Users\Manuel Schwenke\.conda\envs\qOFO_clean\python.exe` (Miniconda, Python 3.12.12, env name: `qOFO_clean`)
-- Project root: `\\130.83.232.108\homefolders$\mschwenke\Python_Projekte\qOFO_GH`
+- Python on E5WIMI: `F:\python_environments\qOFO_clean\python.exe` (Python 3.12.14, env name: `qOFO_clean`)
+- Python on the other machine (profile `Manuel Schwenke`): `C:\Users\Manuel Schwenke\.conda\envs\qOFO_clean\python.exe` (Miniconda, Python 3.12.12, env name: `qOFO_clean`)
+- Project root: `Z:\Python_Projekte\qOFO` (= `\\e5server\homefolders$\mschwenke\Python_Projekte\qOFO`, also reachable as `\\130.83.232.108\...`); main repo, remote `github.com/manuelschwenke/qOFO`. Run campaigns live in git worktrees under `F:\qOFO_*` on E5WIMI.
+- Do not use `Z:\Python_Projekte\qOFO_GH`: an old separate clone (main at 2026-09-10).

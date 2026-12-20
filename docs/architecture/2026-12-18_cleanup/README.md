@@ -139,6 +139,28 @@ default:
 
 `MultiTSOConfig()` alone is therefore not the thesis base case.
 
+#### 2.3a §C2 recomputed per variant (2026-12-20): decision table
+
+Source: 1,307 `config_repr.txt` files of the variants run since 2026-11-01 (Z: and the F: worktrees), plus a
+code search for every place that sets a field.
+
+- 8 of the 90 fields are switched on by thesis variants; they stay.
+  - CEN: `central_coupler_dip_hold`, `central_lambda_target`, `central_lambda_target_sts`,
+    `central_ts_discrete_cooldown`.
+  - SVR: `svr_sts_access`, `svr_pilot_buses`, `svr_rpr_voltage_priority`, `mt_setpoint_relay`.
+- 82 fields appear in no recorded variant. Grouped:
+
+| Group | Fields | Evidence | Recommendation |
+|---|---|---|---|
+| A. Adaptive movement weights | `adapt_g_w_*` (6), `g_w_adapt_*` (4) | research feature, not in the thesis; `controller/g_w_adapter.py` appears in pickles of record | delete the fields and the runner/controller hooks; keep the module's classes so old pickles load |
+| B. Per-zone and per-area weight overrides | `zone_g_v`, `tso_g_v_bus`, `zone_g_w_scale`, `zone_g_w_class`, `zone_g_z_voltage`, `zone_v_max_pu`, `dso_gamma_oltc_q_per_area`, `dso_g_q_per_area` (in a param set), `dso_g_v_per_area`, `dso_v_relief_factors`, `zone_tso_g_res_sg`, `zone_tso_g_res_der`, `tso_g_res_der`, `tso_g_loss`, `zone_tso_g_loss`, `tso_g_q_pcc`, `g_z_current`, `g_z_interface`, `g_z_warmup_s` | objective terms at zero. Some belong to terms the method chapter describes (reserve term `eq:ofo_reserve_term`, losses) | author: keep the terms the thesis describes, delete the per-zone override plumbing |
+| C. Set-point injection and test harness | `q_pcc_setpoint_schedule_per_dso`, `q_pcc_injection_with_ofo_parent`, `q_pcc_setpoints_mvar_per_dso`, `dso_ids_to_run`, `load_step_*` (3), `hold_profiles`, `profiles_csv`, `load_tuned_params_path` | the schedule is set by the Experiment C protocol (`ch_9_1_ninner_isolated_sts.py`); `dso_ids_to_run` by `sts_boundary.py` (K3) | keep what Experiment C and K3 set; author for `load_step_*`, `hold_profiles`, `profiles_csv`, `load_tuned_params_path` |
+| D. Interactive and diagnostic tools | `live_plot_*` (5, plus `live_plot_sbxv`), `run_stability_analysis`, `stability_analysis_at_s`, `warmup_s`, `debug_central_curvature`, `numerical_h` | switched on by `run_multi_system_ofo.py` or used for checks | keep |
+| E. SBX-H / SBX-V | `zone_v_min_pu`, `sbx_support_intervals`, `sbx_warmup_s`, `sbxv_config`, `sbx_v_std_schedule_path`, `refresh_shared_jac_on_tso` | demos and decisions D2 / SBX-V | keep |
+| F. Converter local-control overrides | `der_q_mode_overrides`, `der_qv_{vref,slope,deadband}_pu_overrides`, `der_qv_deadband_override_pu`, `disable_qv_seed`, `seed_der_anchor_to_local_v`, `der_cosphi_overrides`, `der_cosphi_sign_overrides`, `der_q_capability_override_pu` | set nowhere | delete |
+| G. Single options | `svr_k_p_rvr`, `svr_k_p_rpr` (set to 0.0 by the Case 1 variants: integral-only SVR), `svr_rvr_p_every_step`, `svr_v_ref_pu`, `central_period_s`, `precondition_g_w` (CIGRE script), `dispatch_slack_gen_v_ref`, `enable_avr_saturation_mode`, `ofo_oltc_cooldown_s`, `tso_shunt_msr_coupling_pos`, `sts_coupler_dip_hold_release_v_margin_pu`, `tso_pcc_capability_on_output`, `rms_export_qv_internals`, `rms_profile_settle_s` (read by the kept `pf/plant.py`) | — | author, per field; the SVR proportional gains are an alternative the thesis may mention |
+| H. Reference-period and K3 network variants | `dso_load_q_profile_base_mvar`, `dso_line_std_type` | set by `characterise_reference_period.py` (Ch 7) and `sts_variants.py` (Ch 11); those scripts write no `config_repr` | keep |
+
 ### 2.4 SBX-H
 
 The default `coordination_mode = "sbx_h"` is active in every run. The runner builds the `SBXRunnerAdapter`,

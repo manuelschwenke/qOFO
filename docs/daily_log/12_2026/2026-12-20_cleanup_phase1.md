@@ -89,8 +89,13 @@ proposal deletes what no thesis result uses; D6 and D7 are small author decision
   - `dso_g_q_per_area`, set in a param set.
 - **Interactive use:** `run_multi_system_ofo.py` switches on the live plots, `run_stability_analysis` and
   `warmup_s`.
-- **Next:** §C is recomputed from the per-variant files (`config_usage_variants.py`); the corrected list goes
-  to the author for a decision per feature group.
+- **Recomputed (00:00):** 1,307 per-variant `config_repr.txt` files since 2026-11-01
+  (`docs/architecture/2026-12-18_cleanup/analysis/config_usage_variants.py`).
+  - 8 of the 90 fields are switched on by thesis variants: the CEN dip hold, the λ targets and the discrete
+    cool-down; the SVR STS access, pilot buses, RPR priority and the set-point relay.
+  - 82 fields appear in no variant. Several of them are still set by scripts that write no `config_repr`
+    (Ch 7, K3, the Experiment C protocol) or are used interactively.
+- The decision table by group (A–H) with recommendations is §2.3a of the proposal.
 
 ## Gate
 

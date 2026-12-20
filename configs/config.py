@@ -2264,23 +2264,16 @@ class MultiTSOConfig:
     (g_z_voltage = 1e9 per pu^2, i.e. 1e3 per mpu^2)."""
 
     tso_pcc_rebase: str = "off"  # added 2026-11-20
-    """Hand-over of the parent's interface inputs (2026-11-20, test only).
+    """Hand-over of the parent's interface inputs.
     The TS-OFO steps its interface set-point from its own last command
-    (``u(k+1) = u(k) + sigma``).  With a rebase, the PCC entries of
-    ``u(k)`` are replaced before the MIQP by the realised value
-    ``Q_meas - q_itf_sh_offset`` (the TSO-owned tertiary-bank feedforward
-    comes off, so state and CAIR band share one anchor):
+    (``u(k+1) = u(k) + sigma``):
 
-    * ``'off'``        -- never (every run before 2026-11-20);
-    * ``'after_hold'`` -- only for the couplers of STSs whose supply hold
-      (:attr:`sts_support_hold_mpu`) is active at this dispatch;
-    * ``'always'``     -- every coupler at every dispatch.
-
-    * ``'droop'``      -- with the interface droop: the droop share in force,
-      (D/n_c)(V_TS,j - anchor_j), is ADDED to the command instead of
-      replacing it by the measured flow, so a request the STS could not
-      realise (the per-transformer CAIR limitation of STS 3) is not eroded.
-      R2 test 2026-11-20: ``'always'`` cuts the STS-3 supply after 120 min.
+    * ``'off'``   -- the PCC entries of ``u(k)`` stay at the last command;
+    * ``'droop'`` -- with the interface droop: the droop share in force,
+      (D/n_c)(V_TS,j - anchor_j), is ADDED to the command, so a request the
+      STS could not realise (the per-transformer CAIR limitation of STS 3)
+      is not eroded. Replacing the command by the measured flow instead
+      cut the STS-3 supply in an R2 test.
 
     Acts on the OFO parent only; the classical RVR of S2 has no per-STS
     state to re-base."""
@@ -2297,7 +2290,7 @@ class MultiTSOConfig:
     is taken at the first STS step after the parent's dispatch, when the
     parent's own commands are in the plant, and the term is zero until then.
     D = 0 is today's interface (Q tracking), D -> infinity voltage control.
-    Use with ``tso_pcc_rebase='always'``, otherwise the parent's next
+    Use with ``tso_pcc_rebase='droop'``, otherwise the parent's next
     set-point undoes the droop share.  0 = off."""
 
     sts_iface_droop_scale: str = "uniform"  # added 2026-11-20
@@ -2357,9 +2350,9 @@ class MultiTSOConfig:
                 "sts_support_hold_g_z must be > 0, got "
                 f"{self.sts_support_hold_g_z!r}"
             )
-        if self.tso_pcc_rebase not in ("off", "after_hold", "always", "droop"):
+        if self.tso_pcc_rebase not in ("off", "droop"):
             raise ValueError(
-                "tso_pcc_rebase must be 'off', 'after_hold', 'always' or 'droop', got "
+                "tso_pcc_rebase must be 'off' or 'droop', got "
                 f"{self.tso_pcc_rebase!r}"
             )
         if self.sts_iface_droop_scale not in ("uniform", "rating"):
@@ -2375,10 +2368,6 @@ class MultiTSOConfig:
         if self.tso_pcc_rebase == "droop" and float(self.sts_iface_droop_mvar_per_pu) <= 0.0:
             raise ValueError(
                 "tso_pcc_rebase='droop' needs sts_iface_droop_mvar_per_pu > 0"
-            )
-        if self.tso_pcc_rebase == "after_hold" and float(self.sts_support_hold_mpu) <= 0.0:
-            raise ValueError(
-                "tso_pcc_rebase='after_hold' needs sts_support_hold_mpu > 0"
             )
         if float(self.sts_iface_droop_mvar_per_pu) < 0.0:
             raise ValueError(

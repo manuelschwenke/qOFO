@@ -389,9 +389,6 @@ REMEDY: str = "droop_rating_db"
 REMEDIES = {
     # thesis runs of record: Q tracking of the held set-point
     "none": {},
-    # STS supply hold after a > 20 mpu dip until the next set-point, and the
-    # parent re-bases the held couplers on the realised flow
-    "hold_rebase": dict(sts_support_hold_mpu=20.0, tso_pcc_rebase="after_hold"),
     # interface droop D = 2000 Mvar/pu per STS, droop share handed over
     "droop_2000": dict(sts_iface_droop_mvar_per_pu=2000.0, tso_pcc_rebase="droop"),
     # interface droop scaled by the IBG rating of each STS (mean 2000 Mvar/pu),

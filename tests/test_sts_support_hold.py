@@ -6,8 +6,8 @@ Tests for the STS supply hold and the parent's interface hand-over
 coupler-bus voltage, the STS-OFO gets one extra soft MIQP row that keeps the
 predicted SUM of its interface flows from rising (load convention: no
 withdrawal of supply) until the parent's next set-point.  ``tso_pcc_rebase``
-re-bases the parent's interface inputs on the realised flow (measured flow
-minus the TSO-bank feedforward).  Both are off by default.
+hands the interface droop share over to the parent ('droop').  Both are off by
+default.
 
 Author: Manuel Schwenke / Claude Code (2026-11-20)
 """
@@ -22,7 +22,6 @@ import pytest
 
 import controller.base_controller as base_mod
 from configs.config import MultiTSOConfig
-from experiments.runners._multi_tso_helpers import rebase_pcc_inputs
 from tests.test_sts_coupler_hold import dso  # noqa: F401  (fixture)
 
 
@@ -38,9 +37,6 @@ def test_defaults_are_off():
 
 @pytest.mark.parametrize("fields", [
     {"sts_support_hold_mpu": 20.0},
-    {"sts_support_hold_mpu": 20.0, "tso_pcc_rebase": "after_hold"},
-    {"tso_pcc_rebase": "always"},
-    {"sts_iface_droop_mvar_per_pu": 2000.0, "tso_pcc_rebase": "always"},
     {"sts_iface_droop_mvar_per_pu": 2000.0, "tso_pcc_rebase": "droop"},
     {"sts_iface_droop_mvar_per_pu": 2000.0, "sts_iface_droop_scale": "rating",
      "sts_iface_droop_deadband_pu": 0.01},
@@ -53,7 +49,8 @@ def test_valid_settings_accepted(fields):
     ({"sts_support_hold_mpu": -1.0}, "sts_support_hold_mpu"),
     ({"sts_support_hold_g_z": 0.0}, "sts_support_hold_g_z"),
     ({"tso_pcc_rebase": "sometimes"}, "tso_pcc_rebase"),
-    ({"tso_pcc_rebase": "after_hold"}, "needs sts_support_hold_mpu"),
+    ({"tso_pcc_rebase": "after_hold"}, "tso_pcc_rebase"),
+    ({"tso_pcc_rebase": "always"}, "tso_pcc_rebase"),
     ({"sts_iface_droop_mvar_per_pu": -5.0}, "sts_iface_droop_mvar_per_pu"),
     ({"tso_pcc_rebase": "droop"}, "needs sts_iface_droop_mvar_per_pu"),
     ({"sts_iface_droop_scale": "capacity"}, "sts_iface_droop_scale"),
@@ -178,38 +175,6 @@ def _fake_tso(u, pcc, n_der=2):
     cfg = SimpleNamespace(pcc_trafo_indices=pcc, der_mapping=None,
                           der_indices=list(range(n_der)))
     return SimpleNamespace(_u_current=np.asarray(u, dtype=float), config=cfg)
-
-
-def _fake_meas(itf, q):
-    return SimpleNamespace(interface_transformer_indices=np.asarray(itf),
-                           interface_q_hv_side_mvar=np.asarray(q, dtype=float))
-
-
-def test_rebase_selected_couplers_net_of_offset():
-    # u = [DER, DER | pcc 10, 11, 12 | gen]
-    ctrl = _fake_tso([1.0, 2.0, -50.0, -20.0, -5.0, 1.03], pcc=[10, 11, 12])
-    meas = _fake_meas([12, 10, 11], [-7.0, -80.0, -60.0])   # other order
-    shifts = rebase_pcc_inputs(ctrl, meas, [10, 11], {10: -4.0})
-    np.testing.assert_allclose(ctrl._u_current,
-                               [1.0, 2.0, -76.0, -60.0, -5.0, 1.03])
-    assert shifts == {10: pytest.approx(-26.0), 11: pytest.approx(-40.0)}
-
-
-def test_rebase_all_and_missing_coupler():
-    ctrl = _fake_tso([0.0, 0.0, -50.0, -20.0], pcc=[10, 11])
-    meas = _fake_meas([10], [-80.0])                         # 11 not measured
-    shifts = rebase_pcc_inputs(ctrl, meas, None, {})
-    np.testing.assert_allclose(ctrl._u_current, [0.0, 0.0, -80.0, -20.0])
-    assert set(shifts) == {10}
-
-
-def test_rebase_noops():
-    ctrl = _fake_tso([0.0, 0.0, -50.0], pcc=[10])
-    meas = _fake_meas([10], [-80.0])
-    assert rebase_pcc_inputs(ctrl, meas, [99], {}) == {}
-    assert rebase_pcc_inputs(ctrl, meas, [], {}) == {}
-    ctrl._u_current = None
-    assert rebase_pcc_inputs(ctrl, meas, None, {}) == {}
 
 
 def test_shift_adds_droop_share_and_keeps_command():

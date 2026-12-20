@@ -176,7 +176,6 @@ from experiments.runners._multi_tso_helpers import (
     dip_hold_release_reason,
     hold_area_couplers,
     measured_vm,
-    rebase_pcc_inputs,
     set_coupler_relay_band,
     shift_pcc_inputs,
     taps_changed,
@@ -4947,12 +4946,9 @@ def _run_multi_tso_dso_impl(
                     upper_b.append(bank_b.level + max([0] + directions_b))
                 tso_controllers[z_b].set_shunt_bank_state(lower_b, upper_b)
 
-            # ── Hand-over of the interface inputs (tso_pcc_rebase,
-            # 2026-11-20).  Before the MIQP, the PCC entries of the parent's
-            # state u(k) are set to the realised value Q_meas - offset, for
-            # every coupler ('always') or for the couplers of STSs whose
-            # supply hold runs at this dispatch ('after_hold').  'off' (the
-            # default) leaves u(k) at the last command, as before.
+            # ── Hand-over of the interface droop (tso_pcc_rebase='droop').
+            # 'off' (the default) leaves the parent's state u(k) at its last
+            # command.
             if config.tso_pcc_rebase == "droop":
                 # Hand-over of the interface droop: the droop share in force
                 # (effective minus base set-point of the last STS step, per
@@ -4967,26 +4963,6 @@ def _run_multi_tso_dso_impl(
                         for _t, _o in zip(dso_controllers[_d].config.interface_trafo_indices, _off_d):
                             _dd[int(_t)] = float(_o)
                     rec.tso_pcc_rebase_mvar.update(shift_pcc_inputs(ctrl_rb, _dd))
-            elif config.tso_pcc_rebase != "off":
-                for z_rb, ctrl_rb in tso_controllers.items():
-                    if config.tso_pcc_rebase == "always":
-                        _rb_trafos = None
-                    else:
-                        _rb_trafos = [
-                            int(_t)
-                            for _d in sorted(set(zone_defs[z_rb].pcc_dso_ids))
-                            if _sup_hold.get(_d, False)
-                            for _t in dso_controllers[_d].config.interface_trafo_indices
-                        ]
-                        if not _rb_trafos:
-                            continue
-                    _rb = rebase_pcc_inputs(
-                        ctrl_rb, measurements[z_rb], _rb_trafos, q_itf_sh_offset)
-                    rec.tso_pcc_rebase_mvar.update(_rb)
-                    if _rb and verbose >= 1 and config.tso_pcc_rebase == "after_hold":
-                        print(f"  [pcc-rebase z{z_rb}] t={time_s:.0f}s: "
-                              + ", ".join(f"t{_t} {_s:+.1f}" for _t, _s in sorted(_rb.items()))
-                              + " Mvar (realised - commanded)", flush=True)
 
             # Run decentralised TSO step for all zones
             tso_outputs = coordinator.step(

@@ -16,6 +16,13 @@ Per TS area ``z`` (:func:`area_metrics`)
 * ``r_plus_mean/min``, ``r_minus_mean/min`` -- ``eq:setup:metrics:reserve``,
   directional synchronous reserve [Mvar], same fleet.
 * ``shunt_ops`` -- MSC/MSR switchings of the area (step changes of a bank).
+* ``u_q_ibg`` -- ``eq:setup:metrics:uqibg`` (added 2026-11-17): time mean of
+  sum|Q_i| / sum Q_i^lim over the area's TRANSMISSION-connected IBGs, Q^lim in
+  the direction of the output, over the records with Q^lim > 0 (the wind parks
+  have no capability below P/S_n = 0.1).  ``ibg_cap_share`` is the share of
+  records with capability, ``q_ibg_mean`` / ``q_ibg_min`` / ``q_ibg_max`` the
+  signed TS-IBG output [Mvar, generator convention].  NaN where the area has
+  no TS-connected IBG (area 2 of the benchmark).  See :func:`ts_ibg_series`.
 
 Aggregate: :func:`aggregate_e_v`, root-mean-square over the areas -- the form
 Case 1 reports (declared 2026-10-27; the Ch 10 text must say so).
@@ -123,7 +130,97 @@ def area_metrics(log: list, z: int, ref: float = 1.03, v_lo: float = V_LO,
     m["shunt_ops"] = _switchings(
         [r.zone_tso_shunt_states[z] for r in log
          if z in getattr(r, "zone_tso_shunt_states", {})])
+    m.update(ts_ibg_metrics(log, z))
     return m
+
+
+#: Rated apparent power S_n [MVA] of the TS-connected wind parks per area, in the order of
+#: ``zone_tso_der_p_mw[z]``.  S_n = P_WP, the installed active power (thesis Ch 7,
+#: ch:setup:multi:windreplace; network/ieee39/scenarios/wind_replace.py, layout "north",
+#: WIND_REPLACE_SCALE 1): W_N 1500 MW at bus 26 (area 1), W_3 = G5's 508 MW at bus 19 (area 3).
+#: Checked 2026-11-23 against the reserves the runs record (``ActuatorBounds.compute_der_q_bounds``):
+#: wherever Q lies inside the band, Q + reserve_up and Q - reserve_dn equal the law below.
+TS_IBG_SN_MVA = {1: (1500.0,), 3: (508.0,)}
+
+
+def vde4120_v2_q_bounds(p_mw: float, s_n_mva: float) -> tuple:
+    """``(Q_min, Q_max)`` [Mvar] of VDE-AR-N 4120 variant 2 at active power ``p_mw`` (thesis ch3:sec3:der,
+    = ``ActuatorBounds._compute_single_der_q_capability``): 0 below P/S_n = 0.1, linear from
+    [-0.10, +0.10] S_n at 0.1 to [-0.33, +0.41] S_n at 0.2, constant above."""
+    x = abs(p_mw) / s_n_mva if s_n_mva > 0.0 else 0.0
+    if x < 0.1:
+        return 0.0, 0.0
+    if x >= 0.2:
+        return -0.33 * s_n_mva, 0.41 * s_n_mva
+    t = (x - 0.1) / 0.1
+    return (-0.10 - 0.23 * t) * s_n_mva, (0.10 + 0.31 * t) * s_n_mva
+
+
+def ts_ibg_series(r, z) -> Optional[tuple]:
+    """``(Q, Q_lim)`` [Mvar] of the TS-connected IBGs of area ``z`` at record ``r``.
+
+    ``Q`` from the plant-truth overview record (``_record_overview_observables``, since 2026-11-02):
+    ``zone_q_source_mvar[z]["TS-DER"]``, the summed output of the in-service TS IBGs.
+
+    ``Q_lim`` as eq:setup:metrics:uqibg defines it: the capability at the present operating point in the
+    direction of the output, i.e. the VDE-AR-N 4120 v2 law at the present P (``zone_tso_der_p_mw[z]``) and
+    S_n (:data:`TS_IBG_SN_MVA`), Q_max for Q >= 0 and -Q_min for Q < 0, summed over the area's parks.
+    CHANGED 2026-11-23 (author): until then Q_lim = |Q| + recorded reserve in that direction.  The reserves
+    are clipped at 0, so where the capability is 0 (P/S_n < 0.1) but a Q residue remains, that gave
+    Q_lim = |Q| and a utilisation of 1 instead of a record without capability.  With one TS IBG per area
+    the sums are exact.  ``None`` where the area has no TS IBG (no entry in ``zone_tso_der_p_mw``) or the
+    record predates the overview fields.
+    """
+    if z not in getattr(r, "zone_tso_der_p_mw", {}):
+        return None
+    src = getattr(r, "zone_q_source_mvar", {}).get(z)
+    up = getattr(r, "zone_q_reserve_up_mvar", {}).get(z)
+    dn = getattr(r, "zone_q_reserve_dn_mvar", {}).get(z)
+    if not src or not up or not dn or "TS-DER" not in src:
+        return None
+    q = float(src["TS-DER"])
+    p = np.atleast_1d(np.asarray(r.zone_tso_der_p_mw[z], dtype=float))
+    sn = TS_IBG_SN_MVA[z]
+    if len(sn) != p.size:
+        raise ValueError(f"area {z}: {p.size} TS IBGs in the record, {len(sn)} ratings in TS_IBG_SN_MVA")
+    b = [vde4120_v2_q_bounds(float(pi), si) for pi, si in zip(p, sn)]
+    lim = sum(hi for _, hi in b) if q >= 0.0 else -sum(lo for lo, _ in b)
+    return q, lim
+
+
+def ts_ibg_metrics(log: list, z) -> Dict[str, float]:
+    """Utilisation and signed output of the TS-connected IBGs of area ``z``."""
+    util, qs, n_rec = [], [], 0
+    for r in log:
+        s = ts_ibg_series(r, z)
+        if s is None:
+            continue
+        n_rec += 1
+        q, lim = s
+        qs.append(q)
+        if lim > 1e-9:
+            util.append(abs(q) / lim)
+    nan = float("nan")
+    return dict(
+        u_q_ibg=float(np.mean(util)) if util else nan,
+        ibg_cap_share=len(util) / n_rec if n_rec else nan,
+        q_ibg_mean=float(np.mean(qs)) if qs else nan,
+        q_ibg_min=float(np.min(qs)) if qs else nan,
+        q_ibg_max=float(np.max(qs)) if qs else nan,
+    )
+
+
+def ts_ibg_pooled(log: list, zones: Iterable = (1, 2, 3)) -> float:
+    """``u_q_ibg`` over ALL TS-connected IBGs together: time mean of
+    sum|Q| / sum Q^lim over the areas, records without any capability left out."""
+    util = []
+    for r in log:
+        parts = [ts_ibg_series(r, z) for z in zones]
+        parts = [p for p in parts if p is not None]
+        tot = sum(p[1] for p in parts)
+        if parts and tot > 1e-9:
+            util.append(sum(abs(p[0]) for p in parts) / tot)
+    return float(np.mean(util)) if util else float("nan")
 
 
 def aggregate_e_v(per_area: Dict[int, Dict[str, float]],

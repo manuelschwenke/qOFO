@@ -66,6 +66,79 @@ from experiments.ch_11_case2_multisystem.mc.run_mc import (
 V = ["L2", "S1", "S2", "O2", "O3", "M"]
 AREAS = ("1", "2", "3")
 DT, T_TS = 20.0, 180.0
+#: --warmup-min (2026-11-19): references and STS band of the campaign config (config.json: zone_v_setpoints_pu
+#: 1.03 in every area, dso_v_min/max_pu 0.92/1.08), needed to rescore the metrics from the logs.
+REF_PU = {"1": 1.03, "2": 1.03, "3": 1.03}
+STS_BAND = (0.92, 1.08)
+V_LO, V_HI = 0.95, 1.05
+WARMUP_S = 0.0     # set by main(); records with time_s < WARMUP_S are left out of every metric
+
+
+def _set_warmup(w: float) -> None:
+    """Pool initializer: the workers (spawned on Windows) do not see main()'s assignment."""
+    global WARMUP_S
+    WARMUP_S = w
+
+
+def _cut(log: Optional[list]) -> Optional[list]:
+    """The log without the warm-up (records with time_s < WARMUP_S)."""
+    if not log or WARMUP_S <= 0.0:
+        return log
+    return [r for r in log if r.time_s >= WARMUP_S - 1e-6]
+
+
+def _rescore_task(job: Tuple[str, int, str]) -> Dict[str, Any]:
+    """metrics / sts / interface of one run as in run_mc._variant, from the log without the warm-up."""
+    runs, seed, v = Path(job[0]), int(job[1]), job[2]
+    log = _cut(_load(runs, seed, v))
+    if not log:
+        return {"seed": seed, "variant": v}
+    met = {z: mc2.area_metrics(log, int(z), REF_PU[z], V_LO, V_HI) for z in AREAS}
+    sts_ids = next((sorted(r.dso_group_v_min_pu) for r in log if r.dso_group_v_min_pu), [])
+    sts = {g: mc2.sts_metrics(log, g, *STS_BAND) for g in sts_ids}
+    itf = mc2.interface_metrics(log, T_TS, DT)
+    return {"seed": seed, "variant": v, "metrics": met, "sts": sts, "interface": itf,
+            "interface_eff": interface_metrics_eff(log)}
+
+
+def interface_metrics_eff(log: list) -> Dict[str, Any]:
+    """Interface error against the set-point the STS tracked under the interface droop (2026-11-24).
+
+    ``coupler``: per coupling transformer, RMS over the records of q_act - q_set_eff, from
+    ``dso_trafo_q_set_eff_mvar`` (logged from qOFO 95cdb48 on; absent in older logs, then empty).
+    ``sts_sum`` / ``sts_sum_disp``: per STS, RMS of the summed flow against the summed tracked set-point
+    ``dso_q_set_eff_mvar`` (logged since 2026-11-20) and against the summed dispatched set-point.
+    ``n_missing``: records with a dispatched but no tracked per-coupler set-point."""
+    err: Dict[str, List[float]] = {}
+    s_eff: Dict[str, List[float]] = {}
+    s_disp: Dict[str, List[float]] = {}
+    n_missing = 0
+    for r in log:
+        eff = getattr(r, "dso_trafo_q_set_eff_mvar", None) or {}
+        grp = getattr(r, "dso_trafo_group", None) or {}
+        tot_act: Dict[str, float] = {}
+        tot_set: Dict[str, float] = {}
+        for k, q_set in (r.dso_trafo_q_set_mvar or {}).items():
+            q_act = r.dso_trafo_q_actual_mvar.get(k)
+            if q_set is None or q_act is None or not np.isfinite(q_act):
+                continue
+            g = grp.get(k, k.split("|")[0])
+            tot_act[g] = tot_act.get(g, 0.0) + float(q_act)
+            tot_set[g] = tot_set.get(g, 0.0) + float(q_set)
+            if k in eff:
+                err.setdefault(k.split("|")[-1], []).append(float(q_act) - float(eff[k]))
+            elif eff:
+                n_missing += 1
+        se = getattr(r, "dso_q_set_eff_mvar", None) or {}
+        for g, a in tot_act.items():
+            s_disp.setdefault(g, []).append(a - tot_set[g])
+            if g in se and np.isfinite(se[g]):
+                s_eff.setdefault(g, []).append(a - float(se[g]))
+    rms = lambda x: float(np.sqrt(np.mean(np.square(x)))) if x else float("nan")
+    return {"coupler": {c: rms(e) for c, e in err.items()},
+            "sts_sum": {g: rms(e) for g, e in s_eff.items()},
+            "sts_sum_disp": {g: rms(e) for g, e in s_disp.items()},
+            "n_missing": n_missing}
 #: candidate, comparator -- superiority family (NI on e_vp for all of them).
 FAMILY = [("O3", "S1"), ("O3", "S2"), ("O3", "O2"), ("O2", "S1"), ("S2", "S1")]
 SUP_METRICS = ("e_v", "worst", "t_out")
@@ -100,11 +173,15 @@ def _log_task(job: Tuple[str, int]) -> Dict[str, Any]:
     """Quantities that need the log, for one episode: U_Q of every variant and
     the recruited flow per STS of the two access steps."""
     runs, seed = Path(job[0]), int(job[1])
-    logs = {v: _load(runs, seed, v) for v in V}
-    out: Dict[str, Any] = {"seed": seed, "u_q": {}, "recruited": {}}
+    logs = {v: _cut(_load(runs, seed, v)) for v in V}
+    out: Dict[str, Any] = {"seed": seed, "u_q": {}, "u_q_ibg": {}, "recruited": {}}
     for v, log in logs.items():
         if log:
             out["u_q"][v] = _fleet_u_q(log)
+            # eq:setup:metrics:uqibg (2026-11-17): TS-connected IBGs, per area and pooled
+            ibg = {f"u_q_ibg_{z}": mc2.ts_ibg_metrics(log, int(z))["u_q_ibg"] for z in AREAS}
+            ibg["u_q_ibg"] = mc2.ts_ibg_pooled(log)
+            out["u_q_ibg"][v] = ibg
     for key, (a, b) in {"O3-O2": ("O3", "O2"), "S2-S1": ("S2", "S1")}.items():
         la, lb = logs.get(a), logs.get(b)
         if not la or not lb or len(la) != len(lb):
@@ -119,16 +196,34 @@ def _log_task(job: Tuple[str, int]) -> Dict[str, Any]:
     return out
 
 
-def episodes(runs: Path, rule: str = WINDOW_RULE
-             ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+def episodes(runs: Path, rule: str = WINDOW_RULE, rescored: Optional[Dict[Tuple[int, str], Dict]] = None,
+             osc_observation: bool = False) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     ep, ev, fl = [], [], []
     for p in sorted(runs.glob("*.json")):
         r = json.loads(p.read_text(encoding="utf-8"))
         if rule == "2026-11-01" and r["outcome"] != "task_crash":
             r["outcome"] = effective_outcome(r["outcome"], r.get("diag"))
+        # --osc-observation (author 2026-11-24): a run that completed the horizon with a tap changer still
+        # reversing in its last 30 min is no failure; it keeps its paired metrics and is reported as an
+        # observation (column osc_end), as a voltage outside the hard band at the end since 2026-11-01.
+        osc_end = r["outcome"] == "fail_osc"
+        if osc_observation and osc_end:
+            r["outcome"] = "ok"
         seed, v = int(r["seed"]), r["variant"]
+        if rescored is not None and r.get("metrics"):
+            # warm-up: replace the run's own metrics by those rescored without the warm-up; the events all lie
+            # after it (no disturbance before 30 min by construction) and are kept as recorded
+            x = rescored.get((seed, v), {})
+            assert "metrics" in x, f"no rescored metrics for {seed} {v}"
+            for k in ("metrics", "sts", "interface", "interface_eff"):
+                r[k] = x.get(k)
+            assert all(float(e["t_e_s"]) >= WARMUP_S for e in r.get("events") or []), (seed, v)
+        dg = r.get("diag") or {}
         row: Dict[str, Any] = {"seed": seed, "variant": v, "outcome": r["outcome"],
-                               "cls": r.get("class"), "n_records": r.get("n_records")}
+                               "cls": r.get("class"), "n_records": r.get("n_records"),
+                               "osc_end": bool(osc_end),
+                               "rev_end_ts": dg.get("tap_reversals_end_ts"),
+                               "rev_end_sts": dg.get("tap_reversals_end_sts")}
         m = r.get("metrics")
         if m:
             a = [m[z] for z in AREAS]
@@ -162,6 +257,15 @@ def episodes(runs: Path, rule: str = WINDOW_RULE
             itf = r.get("interface") or {}
             if itf and v in ("O3", "S2"):
                 row["e_sts"] = float(np.sqrt(np.mean([x["e_sts_rms"] ** 2 for x in itf.values()])))
+            ie = r.get("interface_eff") or {}
+            if ie and v in ("O3", "S2"):
+                rq = lambda d: (float(np.sqrt(np.mean(np.square(list(d.values()))))) if d else float("nan"))
+                # per coupler against the tracked set-point (empty in logs before qOFO 95cdb48)
+                row["e_sts_eff"] = rq(ie.get("coupler") or {})
+                row["e_sts_eff_missing"] = int(ie.get("n_missing", 0))
+                # per STS, summed over its couplers: against the tracked and the dispatched sum
+                row["e_sts_sum_eff"] = rq(ie.get("sts_sum") or {})
+                row["e_sts_sum_disp"] = rq(ie.get("sts_sum_disp") or {})
         ep.append(row)
         by_t: Dict[float, list] = {}
         for e in r.get("events") or []:
@@ -244,7 +348,8 @@ def tables(df: pd.DataFrame, ev: pd.DataFrame, seeds: List[int], out: Path) -> D
     common = sorted(ok_all[ok_all == len(V)].index)
     c = sub[sub.seed.isin(common) & (sub.outcome == "ok")]
     res: Dict[str, Any] = {"n_common": len(common), "summary": {}, "classes": {}}
-    cols = ["e_v", "e_vp", "worst", "t_out", "e_sts", "ts_taps", "banks", "c_taps", "avr", "u_q",
+    cols = ["e_v", "e_vp", "worst", "t_out", "e_sts", "e_sts_eff", "e_sts_sum_eff", "e_sts_sum_disp",
+            "ts_taps", "banks", "c_taps", "avr", "u_q",
             "u_sts", "f_v", "margin", "r_plus", "r_minus", "r_plus_min", "r_minus_min"]
     for v in V:
         g = c[c.variant == v]
@@ -321,15 +426,33 @@ def main() -> None:
     ap.add_argument("--no-top-up", action="store_true",
                     help="same as --rule 2026-10-07: the first --n valid episodes")
     ap.add_argument("--max-valid", type=int, default=N_VALID_MAX)
+    ap.add_argument("--warmup-min", type=float, default=0.0,
+                    help="leave the first N minutes of every run out of every metric (rescored from the logs); "
+                         "output into evaluation_wu<N>/ (2026-11-19)")
+    ap.add_argument("--osc-observation", action="store_true",
+                    help="a completed run with tap reversals at the horizon end is no failure, only reported "
+                         "(column osc_end); output into evaluation_wu<N>_osc/ (author 2026-11-24)")
     a = ap.parse_args()
     if a.no_top_up:
         a.rule = "2026-10-07"
+    global WARMUP_S
+    WARMUP_S = 60.0 * a.warmup_min
     root = Path(a.campaign)
     runs = root / "runs"
-    out = root / "evaluation"
+    out = root / (("evaluation" if a.warmup_min <= 0 else f"evaluation_wu{a.warmup_min:g}")
+                  + ("_osc" if a.osc_observation else ""))
     out.mkdir(exist_ok=True)
-    df, ev, fl = episodes(runs, a.rule)
-    pre = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((root / "prescreen").glob("*.json"))]
+    rescored = None
+    if WARMUP_S > 0:
+        jobs = []
+        for p in sorted(runs.glob("*.json")):
+            r = json.loads(p.read_text(encoding="utf-8"))
+            if r.get("metrics"):
+                jobs.append((str(runs), int(r["seed"]), r["variant"]))
+        with Pool(a.jobs, initializer=_set_warmup, initargs=(WARMUP_S,)) as pool:
+            rescored = {(x["seed"], x["variant"]): x for x in pool.map(_rescore_task, jobs, chunksize=2)}
+    df, ev, fl = episodes(runs, a.rule, rescored, a.osc_observation)
+    pre =[json.loads(p.read_text(encoding="utf-8")) for p in sorted((root / "prescreen").glob("*.json"))]
     valid = sorted(int(r["seed"]) for r in pre if r["valid"])
     outcome = {(int(s), v): o for s, v, o in zip(df.seed, df.variant, df.outcome)
                if o != "task_crash"}
@@ -337,10 +460,13 @@ def main() -> None:
     if len(seeds) < a.n:
         print(f"WARNING: comparison window has {len(seeds)} of {a.n} episodes; "
               f"run the driver again to top it up")
-    with Pool(a.jobs) as pool:
+    with Pool(a.jobs, initializer=_set_warmup, initargs=(WARMUP_S,)) as pool:
         extra = pool.map(_log_task, [(str(runs), s) for s in sorted(df.seed.unique())], chunksize=2)
     uq = {(x["seed"], v): u for x in extra for v, u in x["u_q"].items()}
     df["u_q"] = [uq.get((s, v), np.nan) for s, v in zip(df.seed, df.variant)]
+    ib = {(x["seed"], v): d for x in extra for v, d in x["u_q_ibg"].items()}
+    for col in ["u_q_ibg"] + [f"u_q_ibg_{z}" for z in AREAS]:
+        df[col] = [ib.get((s, v), {}).get(col, np.nan) for s, v in zip(df.seed, df.variant)]
     rec = pd.DataFrame([{"seed": x["seed"], "pair": k, "sts": g, "q": q_}
                         for x in extra for k, d in x["recruited"].items() for g, q_ in d.items()])
     df.to_csv(out / "episodes.csv", index=False)
@@ -351,7 +477,9 @@ def main() -> None:
     pr.to_csv(out / "paired.csv", index=False)
     res = tables(df, ev, seeds, out)
     res["first_n_seeds"] = [seeds[0], seeds[-1]]
-    res["window"] = {"rule": a.rule, "n": len(seeds), "first": seeds[0],
+    res["warmup_min"] = a.warmup_min
+    res["window"] = {"rule": a.rule + ("+osc-observation" if a.osc_observation else ""),
+                     "n": len(seeds), "first": seeds[0],
                      "last": seeds[-1], "replaced": skipped,
                      "incomplete": sorted(s for s in seeds
                                           if sum((s, v) in outcome for v in V) < len(V))}
@@ -387,6 +515,18 @@ def main() -> None:
                     "failed_excl_infeasible": k_ex, "n_excl": n_ex, "cp_excl": _cp_upper(k_ex, n_ex),
                     "by_outcome": g.outcome.value_counts().to_dict()}
     res["failures"] = fails
+    # tap reversals at the horizon end (the former fail_osc), per variant over the used feasible episodes:
+    # completed runs with >= 2 reversals of one tap changer in the last 30 min, from run_mc.classify (TS taps of
+    # zone_oltc_taps only, coupler taps of dso_trafo_tap_pos)
+    used = set(seeds) | set(skipped)
+    res["osc_end"] = {}
+    for v in V:
+        g = df[(df.variant == v) & df.seed.isin(used) & ~df.seed.isin(infeasible)]
+        o = g[g.osc_end]
+        res["osc_end"][v] = {"n_runs": int(len(o)), "seeds": sorted(int(s) for s in o.seed),
+                             "ts": int((pd.to_numeric(o.rev_end_ts, errors="coerce") >= 2).sum()),
+                             "sts": int((pd.to_numeric(o.rev_end_sts, errors="coerce") >= 2).sum()),
+                             "in_window": int(o.seed.isin(seeds).sum()), "n_used_feasible": int(len(g))}
     (out / "summary.json").write_text(json.dumps(res, indent=1, default=float), encoding="utf-8")
     print(json.dumps({k: res[k] for k in ("window", "n_common", "classes_n", "draws", "infeasible", "failures", "recruited")},
                      indent=1, default=float))

@@ -101,7 +101,37 @@ proposal deletes what no thesis result uses; D6 and D7 are small author decision
 
 - Baseline: golden canons re-recorded on `8636ad9` (`golden_g3a`), because `area_metrics` now also returns the
   15 IBG keys.
-- Results: (filled in below when the runs end).
+- **Golden jobs on `70db298` (all of Phase 1 plus D6 and D7): 14 of 14 identical to `golden_g3a`.**
+  - "Identical" means the same key set and no value that differs (tolerance 0).
+  - Jobs: R2 for LOC, SVR, OFO, CEN, SVR+, OFO+; the five CAIR modes; C1_A180; MC_O3; K3_realB_ref.
+  - CAIR_interval failed at start-up (9 s) with the `llvmlite.dll` load error already seen on 2026-12-20. It was
+    rerun once as the gate's rule says, and the rerun is identical.
+  - The failed log is kept in `F:\qOFO_cleanup_gate\gate_ph1\_CAIR_interval_llvmlite_fail`.
+  - Logs: `gate_ph1_driver.log`, `gate_ph1_interval_rerun.log`, `gate_ph1_vs_g3a.log`.
+- **Test suite, batch 1 (`919f90e`): 3 failed, 1169 passed, 15 skipped.**
+  - The 3 failures are the 3 of the baseline (`22d57dc`: 3 failed, 1230 passed, 22 skipped), which predate the
+    2026-12-18 merges: two in `test_ch9_procedure_v2.py` and the stale `test_k3_swp2_blocks.py` test.
+  - 68 fewer tests:
+    - the 10 deleted test files held 71 tests (collected on `8636ad9`); by the counts, 62 of them passed and 9
+      were skipped on the baseline;
+    - `test_sts_variants.py` adds 3: 1 passes, 2 skip in the F: worktrees because the operating-point pickles
+      are not in git ("OP pickles absent").
+  - The run took 2 h 54 min; the baseline took 1 h 34 min.
+    - Much of the time goes into one test, `tests/tuning/test_runner.py::test_run_one_handles_bad_params_gracefully`
+      (a 75-min closed-loop simulation with `g_w_der = 1e-6`). In the batch 2 run it took about 90 of the
+      170 min. Its time in the baseline run was not recorded.
+    - This run was started without `OMP_NUM_THREADS=1` and the other BLAS thread limits, unlike the baseline.
+    - The limits alone do not explain the time. With them, the test run on its own was still unfinished after
+      65 min on `70db298` and after 55 min on `8636ad9` (at 03:10; each pinned to two CPUs of its own). The
+      code of record is just as slow, so this is not a regression of the cleanup.
+    - The gate README now gives the launch command with the limits.
+- **Test suite, batch 2 tip (`70db298`): 3 failed, 1164 passed, 15 skipped**: the same 3 failures.
+  - 5 fewer tests than batch 1, all in `tests/test_sts_support_hold.py` (D6):
+    - removed: the 3 `test_rebase_*` tests and the 3 `test_valid_settings_accepted` cases with `'always'` or
+      `'after_hold'`;
+    - added: 1 `test_invalid_settings_rejected` case (`'always'` is rejected).
+  - Collected: 1186 tests on batch 1, 1181 on batch 2; the ID diff shows only these changes.
+- **Phase 1 passes the gate.**
 
 ## Open for the author
 
@@ -112,3 +142,5 @@ proposal deletes what no thesis result uses; D6 and D7 are small author decision
    - the SBX-H demos.
 3. §C2, per feature group, from the corrected list.
 4. When the Z: checkout moves to the cleaned branch.
+5. Go-ahead for Phase 2 (defaults and the §C2 deletions decided in item 3) and Phase 3 (restructuring by thesis
+   label, runner split, package READMEs).

@@ -1,9 +1,10 @@
 # Codebase cleanup for thesis reproducibility: proposal
 
-- **Date:** 2026-12-18. **Status (2026-12-20):** Phase 0 done (merges `971c8cf`, `22d57dc`; item 3a = `8636ad9`;
-  `main` and tag `pre-cleanup-2026-12-18` pushed). Decisions D1–D8 answered. Phase 1 in progress on branches
-  `cleanup/phase1` (batch 1, module deletion) and `cleanup/phase1-b2` (D6, D7); see
-  `docs/daily_log/12_2026/2026-12-20_cleanup_phase1.md`.
+- **Date:** 2026-12-18. **Status (2026-12-21):** Phase 0 done (merges `971c8cf`, `22d57dc`; item 3a = `8636ad9`;
+  `main` and tag `pre-cleanup-2026-12-18` pushed). Decisions D1–D8 answered. Phase 1 done on branches
+  `cleanup/phase1` (batch 1, module deletion) and `cleanup/phase1-b2` (D6, D7), local only. Phase 1 passed the
+  gate: 14 of 14 golden jobs identical to `golden_g3a`, and no test failures beyond the 3 of the baseline. See
+  `docs/daily_log/12_2026/2026-12-20_cleanup_phase1.md`. Phases 2–4 wait for the author.
 - **Base:** qOFO `main` = daaa8af (2026-11-29), thesis `Z:\latex_diss_clone` = 02b48ddb (2026-11-29).
 - **Goal:** a codebase that contains what the methods and results of the thesis need, is easy to read, and
   reproduces every result of record.

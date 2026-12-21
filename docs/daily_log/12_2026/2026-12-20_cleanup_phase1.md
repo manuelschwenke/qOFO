@@ -121,9 +121,11 @@ proposal deletes what no thesis result uses; D6 and D7 are small author decision
       (a 75-min closed-loop simulation with `g_w_der = 1e-6`). In the batch 2 run it took about 90 of the
       170 min. Its time in the baseline run was not recorded.
     - This run was started without `OMP_NUM_THREADS=1` and the other BLAS thread limits, unlike the baseline.
-    - The limits alone do not explain the time. With them, the test run on its own was still unfinished after
-      65 min on `70db298` and after 55 min on `8636ad9` (at 03:10; each pinned to two CPUs of its own). The
-      code of record is just as slow, so this is not a regression of the cleanup.
+    - The limits alone do not explain the time. With them, run alone and pinned to two CPUs of its own, the test
+      took 6521 s on `70db298` and 7038 s on `8636ad9` (2026-12-21, 02:00–04:10). The code of record is as
+      slow, so this is not a regression of the cleanup. The smoke test next to it took 531 s.
+    - The whole baseline suite took 1 h 34 min on 2026-12-18, so this test was faster then. Why is open; a
+      different machine load is a guess, not a finding.
     - The gate README now gives the launch command with the limits.
 - **Test suite, batch 2 tip (`70db298`): 3 failed, 1164 passed, 15 skipped**: the same 3 failures.
   - 5 fewer tests than batch 1, all in `tests/test_sts_support_hold.py` (D6):

@@ -135,14 +135,7 @@ proposal deletes what no thesis result uses; D6 and D7 are small author decision
   - Collected: 1186 tests on batch 1, 1181 on batch 2; the ID diff shows only these changes.
 - **Phase 1 passes the gate.**
 
-## Open for the author
+## Decisions of the author, 2026-12-22
 
-1. Confirm `docs/STYLE.md`: author line, block headers, Greek letters vs code names, quotes.
-2. Keep or delete:
-   - `experiments/CIGRE_2026/`;
-   - the Ch 8 scripts of 2026-09 listed above;
-   - the SBX-H demos.
-3. §C2, per feature group, from the corrected list.
-4. When the Z: checkout moves to the cleaned branch.
-5. Go-ahead for Phase 2 (defaults and the §C2 deletions decided in item 3) and Phase 3 (restructuring by thesis
-   label, runner split, package READMEs).
+All points that were open here are answered: style guide, scripts, §C2 groups, Phases 2 and 3, Z: checkout, push.
+The answers are in Section 4a of the proposal (`docs/architecture/2026-12-18_cleanup/README.md`).

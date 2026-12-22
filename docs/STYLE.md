@@ -1,11 +1,12 @@
-# qOFO code style (draft for the author's confirmation, 2026-12-20)
+# qOFO code style
 
 Derived from the style template `optimisation/miqp_solver.py`, as edited by the author on 2026-12-18/20, and from
-the author's decisions of 2026-12-20: no formatter (D8); comments keep only the reason (S1).
+the author's decisions of 2026-12-20: no formatter (D8); comments keep only the reason (S1). On 2026-12-22 the
+author decided the four open points: author line, block headers, symbols and quotes.
 
 Phase 4 applies this guide package by package, one commit each, with the gate after each package. It changes only
-form: docstrings, comments, layout and names, never logic. Items marked **(confirm)** are inferences from the
-template that need the author's yes.
+form: docstrings, comments, layout and names, never logic. **The `optimisation/` package is restyled first, as a
+sample. The other packages follow only after the author has checked it** (author, 2026-12-22).
 
 ## 1. Module docstring
 
@@ -40,8 +41,8 @@ Date: 2025-02-05
   `- Name: what it does.` The author added this list to the template.
 - **References:** the dissertation first, with chapter and equation labels (`eq:ofo_miqp`). Then the author's
   publications, then external sources.
-- **Author/Date (confirm):** `Author: Manuel Schwenke` and the module's creation date. Many modules today say
-  `Manuel Schwenke / Claude Code (date)`. Should those keep the co-author, or follow the template?
+- **Author/Date:** `Author: Manuel Schwenke` and the module's creation date, in every module. The form
+  `Manuel Schwenke / Claude Code (date)` is dropped.
 
 ## 2. Docstrings (NumPy style)
 
@@ -65,13 +66,12 @@ Date: 2025-02-05
   result depends on it.
 - **Plain words:** "contains", not "encapsulates". British spelling: optimisation, initialise, licence,
   behaviour.
-- **Code names in inline comments, Greek letters in docstring formulas (confirm).** The author changed
+- **Code names in inline comments, Greek letters in docstring formulas.** The author changed
   `α·g_u` to `alpha·g_u` in an inline comment and kept α in the docstring formulas.
 - **Thesis references:** by label and reference number, e.g. `(eq:ofo_input_constraints in [1])`, not by the
   equation numbers of a paper.
-- **Block headers (confirm):** the template uses both `# Build weight matrices` with a `# ─────` underline and
-  `# --- Per-variable weight overrides ---`. Proposal: the underlined form for major blocks, plain `# Text` for
-  steps.
+- **Block headers:** `# Build weight matrices` with a `# ─────` underline for major blocks, plain `# Text` for the
+  steps inside a block. The form `# --- Text ---` is not used.
 
 ## 4. Code
 
@@ -92,7 +92,7 @@ Date: 2025-02-05
   - lines of about 100 characters, longer only for formulas;
   - two blank lines between top-level definitions, one between methods;
   - hand alignment where it helps reading, as in the `fields` dict;
-  - single quotes for keys and identifiers, double quotes for messages (confirm).
+  - single quotes for keys and identifiers, double quotes for messages.
 - **Imports:** standard library, then third-party, then qOFO; one per line for names from qOFO modules.
 
 ## 5. What Phase 4 will not do

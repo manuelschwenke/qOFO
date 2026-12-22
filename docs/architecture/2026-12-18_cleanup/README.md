@@ -4,7 +4,7 @@
   `main` and tag `pre-cleanup-2026-12-18` pushed). Decisions D1–D8 answered. Phase 1 done on branches
   `cleanup/phase1` (batch 1, module deletion) and `cleanup/phase1-b2` (D6, D7), local only. Phase 1 passed the
   gate: 14 of 14 golden jobs identical to `golden_g3a`, and no test failures beyond the 3 of the baseline. See
-  `docs/daily_log/12_2026/2026-12-20_cleanup_phase1.md`. Phases 2–4 wait for the author.
+  `docs/daily_log/12_2026/2026-12-20_cleanup_phase1.md`. Phases 2 and 3 approved on 2026-12-22 (Section 4a).
 - **Base:** qOFO `main` = daaa8af (2026-11-29), thesis `Z:\latex_diss_clone` = 02b48ddb (2026-11-29).
 - **Goal:** a codebase that contains what the methods and results of the thesis need, is easy to read, and
   reproduces every result of record.
@@ -306,6 +306,30 @@ Style comes last, so it is applied only to code that survives Phases 1–3.
 The author approved autonomous work overnight on 2026-12-20 ("continue the plan now autonomously through the
 night"). The Z: checkout is not changed by Phases 1–3 until the author has reviewed the branch: thesis-side
 scripts import from it.
+
+### 4a. Decisions of 2026-12-22
+
+| Topic | Author's answer |
+|---|---|
+| Style guide | author line as in the template; underlined block headers; code names in inline comments and Greek letters in docstring formulas; single quotes for keys, double quotes for messages |
+| Style phase | restyle `optimisation/` first as a sample; the other packages after the author's check |
+| Scripts to delete | `ch_9_1_actuator_location_sweep.py` with its test, `tuning/coupled_spectral_radius.py`; the SBX-H demos `014`, `017` and `comparison_none_vs_sbxh.py` |
+| Scripts to keep | `pf/replay.py`, `pf/plant.py` and their 4 helper modules; `experiments/CIGRE_2026/005_CIGRE_MULTI.py` |
+| §C2 groups A and F | delete both; the classes of `controller/g_w_adapter.py` stay importable for old pickles |
+| §C2 group B | delete 17 of 19; keep `dso_g_q_per_area` (two parameter sets) and `zone_v_max_pu` (counterpart of `zone_v_min_pu`) |
+| §C2 groups C and G | delete `load_step_*` (3), `hold_profiles`, `load_tuned_params_path`, `svr_v_ref_pu`, `dispatch_slack_gen_v_ref`, `enable_avr_saturation_mode`, `ofo_oltc_cooldown_s`, `tso_pcc_capability_on_output`, `sts_coupler_dip_hold_release_v_margin_pu`; keep the rest |
+| Phases | 2 and 3 approved; Phase 3 starts only if Phase 2 passes the gate |
+| Z: checkout | switches once, after Phase 3 and the author's review, with a list of the changed import paths |
+| Push | `cleanup/thesis-repro`, `cleanup/phase1`, `cleanup/phase1-b2` |
+
+Facts behind the §C2 answers, checked on 2026-12-22 in the live chapters of `Z:\latex_diss_clone`:
+- The reserve term `eq:ofo_reserve_term` covers the SGs only. Its weight `tso_g_res_sg` is set by the sweep of
+  `ch:case_sts:tertiary` and stays. No script sets the per-zone and IBG variants.
+- Network losses appear only in the outlook.
+
+**Open point:** Chapter 5 takes the corridor factors ξ_c (`THEVENIN_K_PER_CORRIDOR`) from the scripts `007b`, `007f`
+and `007h` of `experiments/CIGRE_2026/`. They were removed from the repository on 2026-10-22 (`2609c8e`) and exist
+only in git history (added in `5266850`).
 
 ## 5. Regression gate (end of every phase)
 
